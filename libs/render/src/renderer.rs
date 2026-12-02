@@ -258,8 +258,9 @@ pub struct Renderer {
     /// AO chart atlas — keyed by rig id and uploaded ONCE
     /// ([`Self::upload_skin_rig`]). Skinning happens in the vertex shader
     /// against the frame's joint-palette texture, so a character's per-frame
-    /// upload is its palette, not its vertices (see skin.rs).
-    skin_rig_geometries: Vec<(u64, std::rc::Rc<Geometry>, Texture)>,
+    /// upload is its palette, not its vertices (see skin.rs). A map: every
+    /// character of a frame looks its rig up, and a crowd has thousands.
+    skin_rig_geometries: std::collections::HashMap<u64, (std::rc::Rc<Geometry>, Texture)>,
     skin_material_draws: std::collections::HashMap<u64,Vec<UploadedSkinMaterial>>,
     skin_lods:std::collections::HashMap<u64,Vec<(f32,UploadedSkinRig)>>,
     skin_morphs:std::collections::HashMap<u64,crate::asset_morph::UploadedMorph>,
@@ -715,7 +716,7 @@ impl Default for Renderer {
             terrain_revision: 0,
             voxel_tiles: Vec::new(),
             water: Default::default(),
-            skin_rig_geometries: Vec::new(),
+            skin_rig_geometries: Default::default(),
             skin_material_draws: Default::default(),
             skin_lods:Default::default(),
             skin_morphs: Default::default(),

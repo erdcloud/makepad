@@ -5,7 +5,7 @@ use super::*;
 impl Renderer {
     /// Is this rig's rest mesh resident? See [`Self::upload_skin_rig`].
     pub fn skin_rig_loaded(&self, rig: u64) -> bool {
-        self.skin_rig_geometries.iter().any(|(k, _, _)| *k == rig)
+        self.skin_rig_geometries.contains_key(&rig)
     }
 
     /// Upload a rig's GPU rest bundle once (`SkinnedModel::rest_gpu`): the
@@ -25,7 +25,7 @@ impl Renderer {
             if let Some(morph)=uploaded.morph{self.skin_morphs.insert(rig,morph);}
             if let Some(sdf)=uploaded.sdf{self.skin_prepared_sdf.insert(rig,sdf);}
             self.skin_material_draws.insert(rig,uploaded.materials);
-            self.skin_rig_geometries.push((rig, uploaded.geometry, uploaded.ao_map));
+            self.skin_rig_geometries.insert(rig, (uploaded.geometry, uploaded.ao_map));
         }
     }
 
@@ -387,11 +387,7 @@ impl Renderer {
             else {
                 continue;
             };
-            let Some(at) = self
-                .skin_rig_geometries
-                .iter()
-                .position(|(k, _, _)| *k == item.rig)
-            else {
+            let Some((rig_geometry, rig_ao)) = self.skin_rig_geometries.get(&item.rig).cloned() else {
                 continue;
             };
             // Cull BEFORE packing the palette — an offscreen character then
@@ -441,7 +437,7 @@ impl Renderer {
             let mut fur_budget = 12_000usize.min(96_000usize.saturating_sub(stats.fur_triangles));
             let lod=self.skin_lods.get(&item.rig).and_then(|levels|{let n=levels.partition_point(|(threshold,_)|*threshold<=distance);n.checked_sub(1).map(|i|&levels[i].1)});
             batch.skinned.draw_vars.geometry_id =
-                Some(lod.map_or_else(||self.skin_rig_geometries[at].1.geometry_id(),|lod|lod.geometry.geometry_id()));
+                Some(lod.map_or_else(||rig_geometry.geometry_id(),|lod|lod.geometry.geometry_id()));
             batch.skinned.transform = item.transform;
             batch.skinned.tint = item.tint;
             batch.skinned.color_adjust_ctl = item.color_adjust;
@@ -459,7 +455,7 @@ impl Renderer {
             batch.skinned.draw_vars.set_texture(1, &palette_tex);
             // The rig's rest-pose AO atlas — per rig, so it changes exactly
             // when the geometry does and never breaks the rig batching.
-            batch.skinned.draw_vars.set_texture(2, lod.map_or(&self.skin_rig_geometries[at].2,|lod|&lod.ao_map));
+            batch.skinned.draw_vars.set_texture(2, lod.map_or(&rig_ao,|lod|&lod.ao_map));
             batch.skinned.morph_ctl=Vec4f::default();
             let morph=if let Some(lod)=lod{lod.morph.as_ref()}else{self.skin_morphs.get(&item.rig)};
             if let Some(morph)=morph{

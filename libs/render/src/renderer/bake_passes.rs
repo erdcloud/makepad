@@ -226,11 +226,7 @@ impl Renderer {
                 else {
                     continue;
                 };
-                let Some(at) = self
-                    .skin_rig_geometries
-                    .iter()
-                    .position(|(k, _, _)| *k == item.rig)
-                else {
+                let Some((rig_geometry, _)) = self.skin_rig_geometries.get(&item.rig) else {
                     continue;
                 };
                 // Posed bounds when the host measured them; a generous
@@ -245,7 +241,7 @@ impl Renderer {
                 let morph=morph.map(|m|m.depth(m.source.sample_playback(item.morph_clip.as_deref(),item.morph_time,item.morph_looping)));
                 out.push(crate::gpu_lightmap::GpuLmMover {
                     material: None,
-                    geometry: lod.map_or_else(||self.skin_rig_geometries[at].1.geometry_id(),|lod|lod.geometry.geometry_id()),
+                    geometry: lod.map_or_else(||rig_geometry.geometry_id(),|lod|lod.geometry.geometry_id()),
                     transform: item.transform,
                     min,
                     max,
