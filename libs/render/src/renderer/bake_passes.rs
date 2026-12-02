@@ -203,14 +203,14 @@ impl Renderer {
             // mask) casts through it: displaced geometry, cut-out holes.
             let caster = inst.custom_material.as_ref().and_then(|cm| {
                 let m = self.custom_draws.get(&cm.name)?;
-                Some((m.shadow?, cm.params, m.cutoff, m.bounds_pad))
+                Some(((m.shadow?, m.shadow_inside), cm.params, m.cutoff, m.bounds_pad))
             });
             let pad = vec3f(1.0, 1.0, 1.0) * caster.map_or(0.0, |c| c.3);
             for (geometry, texture) in std::iter::once((m.geometry.as_ref(), &m.texture))
                 .chain(m.extra_draws.iter().map(|(geometry, texture, ..)| (geometry.as_ref(), texture)))
             {
                 out.push(crate::gpu_lightmap::GpuLmMover {
-                    material: caster.map(|(shader, params, cutoff, _)| crate::gpu_lightmap::MoverMaterial { shader, params, cutoff, texture: texture.clone() }),
+                    material: caster.map(|((shader, shader_inside), params, cutoff, _)| crate::gpu_lightmap::MoverMaterial { shader, shader_inside, params, cutoff, texture: texture.clone() }),
                     geometry: geometry.geometry_id(),
                     transform: inst.transform,
                     min: m.min - pad,

@@ -394,6 +394,9 @@ pub struct GpuLmMover {
 #[derive(Clone)]
 pub struct MoverMaterial {
     pub shader: DrawShaderId,
+    /// The same caster without the tile clip's discard (a material that
+    /// cuts nothing), for a draw the cascade's scissor keeps in its tile.
+    pub shader_inside: Option<DrawShaderId>,
     pub params: Vec4f,
     /// Alpha under this cuts the caster (Mask); 0 = none.
     pub cutoff: f32,
@@ -2975,8 +2978,16 @@ impl GpuLightmapBaker {
                 if let (Some(mat), Some(dm)) = (&mv.material, draws.material_shadow.as_mut()) {
                     if cx.cx.draw_shader_ready(mat.shader, false) {
                         // The material's own pipeline first: the morph map and
-                        // the alpha texture bind by name into ITS slots.
-                        dm.draw_vars.draw_shader_id = Some(mat.shader);
+                        // the alpha texture bind by name into ITS slots. A
+                        // caster the scissor (or its own bounds) keeps in the
+                        // tile draws without the clip's discard, like the
+                        // stock casters' `sun_depth_inside`.
+                        let confined = scissored || (mv.morph.is_none() && crate::shadow_csm::cascade_contains_xy(casc, *lo, *hi));
+                        let shader = match mat.shader_inside {
+                            Some(s) if confined && cx.cx.draw_shader_ready(s, false) => s,
+                            _ => mat.shader,
+                        };
+                        dm.draw_vars.draw_shader_id = Some(shader);
                         dm.set_morph(cx.cx, mv.morph.as_ref());
                         dm.depth.depth.flip_a = gen;
                         dm.depth.depth.tile_a = tile;

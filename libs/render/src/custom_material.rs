@@ -181,6 +181,13 @@ script_mod! {
             }
             return vec4(self.v_d, 0.0, 0.0, 1.0)
         }
+        // The caster of a material that cuts nothing, drawn where the
+        // cascade's scissor (or the caster lying inside its tile) already
+        // keeps it in its tile: no discard, so the depth pass keeps its
+        // early depth test (`CustomMaterial::shadow_inside`).
+        pixel_inside: fn() {
+            return vec4(self.v_d, 0.0, 0.0, 1.0)
+        }
     }
 
 }
@@ -223,6 +230,10 @@ pub struct CustomMaterial {
     variants: HashMap<Features, Option<(DrawShaderId, Option<DrawShaderId>)>>,
     /// The derived caster (`ShadowVariant::Derived`), when it compiled.
     pub shadow: Option<DrawShaderId>,
+    /// The same caster without the tile clip's discard, for a material
+    /// that cuts nothing (no Mask): drawn where the cascade's scissor keeps
+    /// it in its tile, it keeps the early depth test.
+    pub shadow_inside: Option<DrawShaderId>,
     pub cutoff: f32,
     /// How far the vertex hook may move geometry (culling grows by it).
     pub bounds_pad: f32,
@@ -246,6 +257,7 @@ impl CustomMaterial {
             host_vm: None,
             variants: HashMap::new(),
             shadow: None,
+            shadow_inside: None,
             cutoff: 0.0,
             bounds_pad: 0.0,
             ibl: false,
@@ -407,9 +419,15 @@ impl DrawSceneCustom {
             _ => {}
         }
         let mut warnings = Vec::new();
+        let mut shadow_inside = None;
         let shadow = match plan.shadow {
-            ShadowVariant::Derived { vertex, mask } => match Self::build_shadow(vm, hooks, vertex, mask, &overrides[..helpers.len()]) {
-                Ok(id) => Some(id),
+            ShadowVariant::Derived { vertex, mask } => match Self::build_shadow(vm, hooks, vertex, mask, false, &overrides[..helpers.len()]) {
+                Ok(id) => {
+                    if !mask {
+                        shadow_inside = Self::build_shadow(vm, hooks, vertex, false, true, &overrides[..helpers.len()]).ok();
+                    }
+                    Some(id)
+                }
                 Err(e) => {
                     warnings.extend(e.diagnostics.into_iter().map(|mut d| {
                         d.message = format!("its shadow caster did not build, so it casts the stock shadow: {}", d.message);
@@ -422,10 +440,11 @@ impl DrawSceneCustom {
         };
         let ibl = plan.builtins.contains(&Builtin::Ibl);
         let program = vm.new_object_ref(obj);
-        Ok(CustomMaterial { ibl, shadow, cutoff, bounds_pad: hooks.bounds_pad, warnings, ..CustomMaterial::new(draw, plan, Some(program)) })
+        Ok(CustomMaterial { ibl, shadow, shadow_inside, cutoff, bounds_pad: hooks.bounds_pad, warnings, ..CustomMaterial::new(draw, plan, Some(program)) })
     }
 
-    fn build_shadow(vm: &mut ScriptVm, hooks: &HookSet, vertex: bool, mask: bool, helpers: &[(LiveId, ScriptObject)]) -> Result<DrawShaderId, MaterialError> {
+    /// The derived caster; `inside`: without the tile clip (`pixel_inside`).
+    fn build_shadow(vm: &mut ScriptVm, hooks: &HookSet, vertex: bool, mask: bool, inside: bool, helpers: &[(LiveId, ScriptObject)]) -> Result<DrawShaderId, MaterialError> {
         let base = vm.heap().type_default_for_id(DrawMaterialShadow::script_type_id_static())
             .ok_or_else(|| MaterialError::new("material shadow shader registration failed"))?;
         let mut caster_hooks = HookSet::new();
@@ -442,6 +461,10 @@ impl DrawSceneCustom {
             if let Some(alpha) = vm.value(base, id!(mat_shadow_alpha_mask)).as_object() {
                 overrides.push((id!(mat_shadow_alpha), alpha));
             }
+        }
+        if inside {
+            let pixel = vm.value(base, id!(pixel_inside)).as_object().ok_or_else(|| MaterialError::new("the caster has no pixel_inside"))?;
+            overrides.push((id!(pixel), pixel));
         }
         let obj = material::build_program(vm, &material::ProgramRequest { base, kind: BaseKind::Pbr, hooks: &caster_hooks, mask: HookMask::ALL, overrides: &overrides })?;
         let mut draw = DrawMaterialShadow::script_new(vm);
@@ -540,6 +563,7 @@ mod tests {
             assert_eq!(m.plan.builtins, vec![Builtin::HookedCompose, Builtin::Ibl]);
             assert!(m.ibl && !m.cuts_no_pixel(vm.cx()), "a surface hook can cut pixels");
             assert!(m.shadow.is_some(), "displaced, masked caster: {:?}", m.warnings);
+            assert!(m.shadow_inside.is_none(), "a masked caster always cuts");
             assert_eq!((m.cutoff, m.alpha_mode(vm.cx()), m.bounds_pad), (0.4, 1.0, 0.05));
             // The same program lowers for every backend, not only Metal.
             let base = vm.heap().type_default_for_id(DrawSceneCustom::script_type_id_static()).unwrap();
@@ -572,6 +596,7 @@ mod tests {
             let mut m = DrawSceneCustom::build(vm, &MaterialDesc::default(), &hooks, HookMask::ALL, Vec4f::default()).unwrap_or_else(|e| panic!("{e}"));
             assert!(m.draw.draw_vars.can_instance());
             assert!(m.shadow.is_some(), "the displaced caster: {:?}", m.warnings);
+            assert!(m.shadow_inside.is_some(), "a caster that cuts nothing has a discard-free variant");
             let mut points = [Vec4f::default(); PRESSERS];
             points[0] = vec4(1.0, 2.0, 3.0, 0.6);
             points[7] = vec4(-1.0, 0.0, 0.5, 0.3);
