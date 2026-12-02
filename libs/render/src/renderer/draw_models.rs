@@ -56,6 +56,8 @@ pub(super) struct ModelOrder {
     slots: Vec<Option<usize>>,
     lods: Vec<usize>,
     distances: Vec<f32>,
+    /// Per model slot, its nearest drawn copy's distance (the groups' order).
+    nearest: Vec<f32>,
     /// Draw entries: (copy, LOD, screen-door window). A copy crossfading
     /// between two chain levels has an entry for each, their windows
     /// complementary (the shader's `color_adjust_ctl.w` dither code); 0 is
@@ -264,10 +266,23 @@ impl ModelOrder {
         // Nearest first within each (model, LOD) group: a batch keeps its
         // geometry, and a cut-out layer (leaves) that cannot use hidden-
         // surface removal still has its hidden fragments rejected by the
-        // early depth test instead of shaded and then covered. Distances
-        // are non-negative, so their bits order like the floats.
-        let (slots, distances) = (&self.slots, &self.distances);
-        self.order.sort_unstable_by_key(|&(i, lod, _)| (slots[i], lod, distances[i].to_bits(), i));
+        // early depth test instead of shaded and then covered. The groups
+        // themselves go nearest first too (by each model's nearest copy):
+        // a world of one-copy models (streamed terrain tiles, each its own
+        // mesh) was drawn in the order the models were loaded, far tiles
+        // shaded before the near ones that cover them. A group stays
+        // contiguous, so batching is unchanged. Distances are non-negative,
+        // so their bits order like the floats.
+        let (slots, distances, nearest) = (&self.slots, &self.distances, &mut self.nearest);
+        nearest.clear();
+        nearest.resize(models.len(), f32::MAX);
+        for &(i, _, _) in &self.order {
+            if let Some(at) = slots[i] {
+                nearest[at] = nearest[at].min(distances[i]);
+            }
+        }
+        let nearest = &*nearest;
+        self.order.sort_unstable_by_key(|&(i, lod, _)| (slots[i].map(|at| nearest[at].to_bits()), slots[i], lod, distances[i].to_bits(), i));
         self.ao.clear();
         self.ao.resize(models.len(), None);
         self.key = key;
