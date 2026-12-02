@@ -405,18 +405,36 @@ impl UploadedSkinRig {
     pub fn with_prepared_sdf(mut self,cx:&mut Cx,sdf:Option<crate::shadow_sdf::ShadowSdfAtlas>)->Self{self.sdf=Some(sdf.map(|atlas|Renderer::upload_sdf_atlas(cx,atlas)));self}
     pub fn upload_with_materials(cx:&mut Cx,rest:crate::skin::SkinRestGpu,parts:Vec<crate::skin::PreparedSkinPart>)->Self {
         let mut uploaded=Self::upload(cx,rest);
-        uploaded.materials=parts.into_iter().map(|part| {
+        uploaded.materials=Self::upload_parts(cx,parts);uploaded
+    }
+    fn upload_parts(cx:&mut Cx,parts:Vec<crate::skin::PreparedSkinPart>)->Vec<UploadedSkinMaterial> {
+        parts.into_iter().map(|part| {
             let geometry=Geometry::new(cx);geometry.update(cx,part.indices,part.vertices);
             UploadedSkinMaterial{geometry:std::rc::Rc::new(geometry),base:part.base.upload(cx),orm:part.orm.upload(cx),metallic:part.metallic,roughness:part.roughness,surface:part.surface.upload(cx)}
-        }).collect();uploaded
+        }).collect()
     }
     pub fn upload(cx: &mut Cx, rest: crate::skin::SkinRestGpu) -> Self {
-        let geometry = Geometry::new(cx);
-        geometry.update(cx, rest.indices, rest.vertices);
         let ao_map = Texture::new_with_format(cx, TextureFormat::VecRu8 {
             width: rest.ao_size, height: rest.ao_size, data: Some(rest.ao_pixels),
             unpack_row_length: None, updated: TextureUpdated::Full,
         });
+        Self::upload_geometry(cx, rest.indices, rest.vertices, ao_map)
+    }
+    /// [`Self::upload`] with an AO atlas already on the GPU: `rest.ao_pixels`
+    /// is not read. Rigs whose atlases are the same picture share one texture
+    /// (a crowd's characters drawn from one atlas) instead of a copy each.
+    pub fn upload_with_ao_map(cx: &mut Cx, rest: crate::skin::SkinRestGpu, ao_map: Texture) -> Self {
+        Self::upload_geometry(cx, rest.indices, rest.vertices, ao_map)
+    }
+    /// [`Self::upload_with_materials`] with an AO atlas already on the GPU
+    /// (see [`Self::upload_with_ao_map`]).
+    pub fn upload_with_materials_and_ao_map(cx:&mut Cx,rest:crate::skin::SkinRestGpu,parts:Vec<crate::skin::PreparedSkinPart>,ao_map:Texture)->Self {
+        let mut uploaded=Self::upload_with_ao_map(cx,rest,ao_map);
+        uploaded.materials=Self::upload_parts(cx,parts);uploaded
+    }
+    fn upload_geometry(cx: &mut Cx, indices: Vec<u32>, vertices: Vec<f32>, ao_map: Texture) -> Self {
+        let geometry = Geometry::new(cx);
+        geometry.update(cx, indices, vertices);
         Self { lods:Vec::new(),base_texture:None,morph:None,sdf:None,geometry: std::rc::Rc::new(geometry), ao_map, materials:Vec::new() }
     }
 }

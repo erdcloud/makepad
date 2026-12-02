@@ -19,6 +19,26 @@ impl Renderer {
         self.install_uploaded_skin_rig(rig, UploadedSkinRig::upload(cx, rest));
     }
 
+    /// Drops a rig's GPU rest bundle (geometry, AO atlas, material parts,
+    /// LODs, morphs, SDF atlas): characters stop drawing it, and its buffers
+    /// and textures are freed once no recorded draw names them. Whether the
+    /// rig was loaded. A host that streams many distinct characters (a crowd
+    /// walking across detail levels) gives back the rigs it no longer draws.
+    pub fn unload_skin_rig(&mut self, rig: u64) -> bool {
+        let had = self.skin_rig_geometries.remove(&rig).is_some();
+        self.skin_lods.remove(&rig);
+        self.skin_morphs.remove(&rig);
+        self.skin_prepared_sdf.remove(&rig);
+        self.skin_material_draws.remove(&rig);
+        self.sdf_atlas_tex.retain(|(r, _)| *r != rig);
+        had
+    }
+
+    /// Rigs whose rest bundle is uploaded.
+    pub fn skin_rig_count(&self) -> usize {
+        self.skin_rig_geometries.len()
+    }
+
     pub fn install_uploaded_skin_rig(&mut self, rig: u64, uploaded: UploadedSkinRig) {
         if !self.skin_rig_loaded(rig) {
             self.skin_lods.insert(rig,uploaded.lods);
