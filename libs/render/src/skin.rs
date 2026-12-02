@@ -3513,28 +3513,41 @@ impl SkinnedModel {
     pub fn include_morph_extent(&mut self,extent:f32){if extent.is_finite()&&extent>=0.0{for(_,radius)in &mut self.joint_bounds{*radius+=extent;}}}
 
     pub fn posed_bounds(&self, palette: &[Mat4f]) -> Option<(Vec3f, Vec3f)> {
-        let mut min = Vec3f { x: f32::MAX, y: f32::MAX, z: f32::MAX };
-        let mut max = Vec3f { x: f32::MIN, y: f32::MIN, z: f32::MIN };
-        let mut any = false;
-        for (j, (bind, radius)) in self.joint_bounds.iter().enumerate() {
-            let Some(m) = palette.get(j) else { continue };
-            let p = mat4_mul_point(m, *bind);
-            // A sphere under an affine map becomes an ellipsoid. Each
-            // coordinate extent is its row length; max-column length can
-            // under-bound a sheared soft cell and incorrectly cull it.
-            let extent = |row: usize| radius *
-                (m.v[row].powi(2)+m.v[row+4].powi(2)+m.v[row+8].powi(2)).sqrt();
-            let (rx,ry,rz)=(extent(0),extent(1),extent(2));
-            min.x = min.x.min(p.x - rx);
-            min.y = min.y.min(p.y - ry);
-            min.z = min.z.min(p.z - rz);
-            max.x = max.x.max(p.x + rx);
-            max.y = max.y.max(p.y + ry);
-            max.z = max.z.max(p.z + rz);
-            any = true;
-        }
-        any.then_some((min, max))
+        posed_bounds_of(&self.joint_bounds, palette)
     }
+
+    /// Per joint: its bind-pose position in mesh space and the largest
+    /// distance to a vertex it moves (what [`Self::posed_bounds`] reads). A
+    /// host keeping these can bound a posed character with
+    /// [`posed_bounds_of`] after dropping the model and its vertices.
+    pub fn joint_bounds(&self) -> &[(Vec3f, f32)] {
+        &self.joint_bounds
+    }
+}
+
+/// [`SkinnedModel::posed_bounds`] from its [`SkinnedModel::joint_bounds`].
+pub fn posed_bounds_of(joint_bounds: &[(Vec3f, f32)], palette: &[Mat4f]) -> Option<(Vec3f, Vec3f)> {
+    let mut min = Vec3f { x: f32::MAX, y: f32::MAX, z: f32::MAX };
+    let mut max = Vec3f { x: f32::MIN, y: f32::MIN, z: f32::MIN };
+    let mut any = false;
+    for (j, (bind, radius)) in joint_bounds.iter().enumerate() {
+        let Some(m) = palette.get(j) else { continue };
+        let p = mat4_mul_point(m, *bind);
+        // A sphere under an affine map becomes an ellipsoid. Each
+        // coordinate extent is its row length; max-column length can
+        // under-bound a sheared soft cell and incorrectly cull it.
+        let extent = |row: usize| radius *
+            (m.v[row].powi(2)+m.v[row+4].powi(2)+m.v[row+8].powi(2)).sqrt();
+        let (rx,ry,rz)=(extent(0),extent(1),extent(2));
+        min.x = min.x.min(p.x - rx);
+        min.y = min.y.min(p.y - ry);
+        min.z = min.z.min(p.z - rz);
+        max.x = max.x.max(p.x + rx);
+        max.y = max.y.max(p.y + ry);
+        max.z = max.z.max(p.z + rz);
+        any = true;
+    }
+    any.then_some((min, max))
 }
 
 /// Clip names that mean "idle", tried in order, matched case-insensitively

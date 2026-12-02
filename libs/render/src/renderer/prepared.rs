@@ -432,6 +432,18 @@ impl UploadedSkinRig {
         let mut uploaded=Self::upload_with_ao_map(cx,rest,ao_map);
         uploaded.materials=Self::upload_parts(cx,parts);uploaded
     }
+    /// Keep no CPU copy of this rig's meshes (rest geometry, material parts,
+    /// LODs): [`Geometry::set_gpu_only`]. After a device loss
+    /// (`Event::GpuReset`) the rig draws nothing until the owner uploads it
+    /// again.
+    pub fn gpu_only(self, cx: &mut Cx) -> Self {
+        self.geometry.set_gpu_only(cx, true);
+        for m in &self.materials {
+            m.geometry.set_gpu_only(cx, true);
+        }
+        let lods = self.lods.into_iter().map(|(d, l)| (d, l.gpu_only(cx))).collect();
+        Self { lods, ..self }
+    }
     fn upload_geometry(cx: &mut Cx, indices: Vec<u32>, vertices: Vec<f32>, ao_map: Texture) -> Self {
         let geometry = Geometry::new(cx);
         geometry.update(cx, indices, vertices);
