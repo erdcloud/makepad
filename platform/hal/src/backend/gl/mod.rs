@@ -214,7 +214,7 @@ impl GlBackend {
                         world.window_presented(sid, target, frame, 0, done.time);
                         if let Some(shell) = self.shell { shell.presented(self.window_key(sid, target)); }
                     }
-                    world.frame_done(sid, target, kind, frame, 0, done.time, [0.0; 2]);
+                    world.frame_done(sid, target, kind, frame, 0, done.time, [0.0; 2], 0);
                 }
                 Event::Readback { req, status, rect, pixels } => world.to_session(sid, |q| q.readback(req, status, rect, &pixels)),
                 Event::Pick { req, ids } => world.to_session(sid, |q| q.pick_result(req, &ids.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>())),

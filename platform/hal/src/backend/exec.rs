@@ -295,7 +295,7 @@ fn badge_frame(gpu: &mut dyn Gpu, world: &mut World, sid: u32, window: Id, kind:
         sync_layer(gpu, world, window);
     }
     if covered || gpu.completes_inline() {
-        world.frame_done(HOST, window, kind, serial, 0, now, [0.0; 2]);
+        world.frame_done(HOST, window, kind, serial, 0, now, [0.0; 2], 0);
     }
 }
 
@@ -950,7 +950,7 @@ fn exec(gpu: &mut dyn Gpu, world: &mut World, sid: u32, c: HalCmd, view: &CmdVie
                 if submitted.window && !overlay {
                     world.window_presented(sid, target, frame, 0, now);
                 }
-                world.frame_done(sid, target, kind, frame, 0, now, [0.0; 2]);
+                world.frame_done(sid, target, kind, frame, 0, now, [0.0; 2], 0);
             }
             let mut seen = Vec::new();
             for l in submitted.deps {

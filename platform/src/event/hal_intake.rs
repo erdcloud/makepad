@@ -885,11 +885,14 @@ impl Cx {
                     }
                 }
             }
-            HalEvent::FrameDone { window, frame, gpu_ns, present_ns: _, gpu_start, gpu_end } => {
+            HalEvent::FrameDone { window, frame, gpu_ns, present_ns: _, gpu_start, gpu_end, pixels_shaded } => {
                 self.pass_load.done(frame, gpu_ns);
                 if let Some((group, name, closes)) = self.hal.frames.timings.remove(&frame) {
                     if gpu_ns > 0 {
                         crate::gpu_frame_timer::record_pass(group, &name, gpu_start, gpu_end);
+                    }
+                    if pixels_shaded > 0.0 {
+                        crate::gpu_frame_timer::record_pass_pixels(&name, pixels_shaded as u64);
                     }
                     if closes { crate::gpu_frame_timer::finish_frame(group); }
                 }

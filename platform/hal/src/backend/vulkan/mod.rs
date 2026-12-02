@@ -293,7 +293,7 @@ impl Vulkan {
                         #[cfg(target_os = "linux")]
                         if let Some(shell) = self.shell { shell.presented(self.window_key(sid, target)); }
                     }
-                    world.frame_done(sid, target, kind, frame, gpu_ns, done.time, gpu_span);
+                    world.frame_done(sid, target, kind, frame, gpu_ns, done.time, gpu_span, 0);
                 }
                 Event::Readback { req, status, rect, pixels } => world.to_session(sid, |q| q.readback(req, status, rect, &pixels)),
                 Event::Pick { req, ids } => world.to_session(sid, |q| q.pick_result(req, &ids.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>())),
@@ -910,7 +910,7 @@ impl Gpu for Vulkan {
                     if let Some(frame) = KeptFrame::keep(view, packet) {
                         if let Some((_, previous)) = self.native_layers.pending.insert((sid, target), (kind, frame)) {
                             let frame = previous.view().frames[0].frame;
-                            s.events.frame_done(target, frame, 0, 0, 0.0, 0.0);
+                            s.events.frame_done(target, frame, 0, 0, 0.0, 0.0, 0.0);
                         }
                     }
                     return None;
@@ -918,7 +918,7 @@ impl Gpu for Vulkan {
                 Err(e) => { eprintln!("[hal-android-layer] {e}"); s.bad(); return None; }
             }
             if let Some((_, previous)) = self.native_layers.pending.remove(&(sid, target)) {
-                s.events.frame_done(target, previous.view().frames[0].frame, 0, 0, 0.0, 0.0);
+                s.events.frame_done(target, previous.view().frames[0].frame, 0, 0, 0.0, 0.0, 0.0);
             }
         }
         #[cfg(target_os = "linux")]

@@ -463,6 +463,9 @@ impl D3d11 {
             unsafe {
                 self.dev.ctx.Begin(t.disjoint.as_ID3D11Asynchronous());
                 self.dev.ctx.End(t.begin.as_ID3D11Asynchronous());
+                if let Some(q) = &t.stats {
+                    self.dev.ctx.Begin(q.as_ID3D11Asynchronous());
+                }
             }
         }
         // a window frame with native layers splits its window pass into segments (`dcomp`);
@@ -571,6 +574,9 @@ impl D3d11 {
         }
         if let Some(t) = &timer {
             unsafe {
+                if let Some(q) = &t.stats {
+                    self.dev.ctx.End(q.as_ID3D11Asynchronous());
+                }
                 self.dev.ctx.End(t.end.as_ID3D11Asynchronous());
                 self.dev.ctx.End(t.disjoint.as_ID3D11Asynchronous());
             }

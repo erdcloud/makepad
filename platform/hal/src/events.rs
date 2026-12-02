@@ -169,7 +169,9 @@ hal_events! {
     FrameReady = 50, frame_ready { window: obj, next_ns: u64 };
     /// The packet finished: GPU busy ns, completion ns, and the GPU span in host seconds.
     /// Zero span means this backend has no GPU timestamps. Cx submits one pass per packet.
-    FrameDone = 51, frame_done { window: obj, frame: u64, gpu_ns: u64, present_ns: u64, gpu_start: f64, gpu_end: f64 };
+    /// `pixels_shaded`: the packet's pixel shader invocations (D3D11 pipeline statistics; 0 where
+    /// the backend does not count them), for overdraw measurements.
+    FrameDone = 51, frame_done { window: obj, frame: u64, gpu_ns: u64, present_ns: u64, gpu_start: f64, gpu_end: f64, pixels_shaded: f64 };
     PipelineReady = 52, pipeline_ready { pipeline: id };
     /// The packet left draws out: a pipeline they use was still being built for its target's
     /// layout (they come with a later packet, after `PipelineReady`). Posted before its `FrameDone`.

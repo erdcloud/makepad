@@ -1794,6 +1794,23 @@ impl ::core::ops::BitXor for D3D11_QUERY { type Output = Self; fn bitxor(self, r
 impl ::core::ops::Not for D3D11_QUERY { type Output = Self; fn not(self) -> Self { Self(!self.0) } }
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct D3D11_QUERY_DATA_PIPELINE_STATISTICS {
+pub IAVertices: u64,
+pub IAPrimitives: u64,
+pub VSInvocations: u64,
+pub GSInvocations: u64,
+pub GSPrimitives: u64,
+pub CInvocations: u64,
+pub CPrimitives: u64,
+pub PSInvocations: u64,
+pub HSInvocations: u64,
+pub DSInvocations: u64,
+pub CSInvocations: u64,
+}
+impl D3D11_QUERY_DATA_PIPELINE_STATISTICS { pub fn default() -> Self { unsafe { ::core::mem::zeroed() } } }
+impl ::core::default::Default for D3D11_QUERY_DATA_PIPELINE_STATISTICS { fn default() -> Self {Self::default()} }
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct D3D11_QUERY_DATA_TIMESTAMP_DISJOINT {
 pub Frequency: u64,
 pub Disjoint: crate::core::BOOL,
@@ -1809,6 +1826,7 @@ pub MiscFlags: u32,
 impl D3D11_QUERY_DESC { pub fn default() -> Self { unsafe { ::core::mem::zeroed() } } }
 impl ::core::default::Default for D3D11_QUERY_DESC { fn default() -> Self {Self::default()} }
 pub const D3D11_QUERY_EVENT: crate::Win32::Graphics::Direct3D11::D3D11_QUERY = crate::Win32::Graphics::Direct3D11::D3D11_QUERY(0i64 as _);
+pub const D3D11_QUERY_PIPELINE_STATISTICS: crate::Win32::Graphics::Direct3D11::D3D11_QUERY = crate::Win32::Graphics::Direct3D11::D3D11_QUERY(4i64 as _);
 pub const D3D11_QUERY_TIMESTAMP: crate::Win32::Graphics::Direct3D11::D3D11_QUERY = crate::Win32::Graphics::Direct3D11::D3D11_QUERY(2i64 as _);
 pub const D3D11_QUERY_TIMESTAMP_DISJOINT: crate::Win32::Graphics::Direct3D11::D3D11_QUERY = crate::Win32::Graphics::Direct3D11::D3D11_QUERY(3i64 as _);
 #[repr(C)]

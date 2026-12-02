@@ -882,7 +882,8 @@ impl World {
 
     /// Reports completion through one path so every backend wakes both the presenter and,
     /// for a lent window, its compositor. The target kind disambiguates window/texture ids.
-    pub fn frame_done(&mut self, sid: u32, target: Id, kind: u32, frame: u64, gpu_ns: u64, present_ns: u64, gpu_span: [f64; 2]) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn frame_done(&mut self, sid: u32, target: Id, kind: u32, frame: u64, gpu_ns: u64, present_ns: u64, gpu_span: [f64; 2], pixels_shaded: u64) {
         let Some(s) = self.sessions.get_mut(&sid) else { return };
         s.last_frame_done = s.last_frame_done.max(frame);
         // a window frame (not a pick pass) of a window lent to the parent is also the parent's news
@@ -891,7 +892,7 @@ impl World {
         } else {
             None
         };
-        self.to_session(sid, |q| q.frame_done(target, frame, gpu_ns, present_ns, gpu_span[0], gpu_span[1]));
+        self.to_session(sid, |q| q.frame_done(target, frame, gpu_ns, present_ns, gpu_span[0], gpu_span[1], pixels_shaded as f64));
         if let Some((parent, texture)) = lent {
             self.to_session(parent, |q| q.child_frame(target, sid, texture, frame));
         }

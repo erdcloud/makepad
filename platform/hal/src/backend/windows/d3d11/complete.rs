@@ -28,7 +28,8 @@ pub struct Token {
 pub enum Event {
     /// `gpu_span`: the frame's first and last timestamps in seconds of the GPU's clock (one
     /// clock for every frame of the device: the frame timer orders passes by it).
-    Frame { target: Id, kind: u32, frame: u64, window: bool, gpu_ns: u64, gpu_span: [f64; 2] },
+    /// `pixels_shaded`: the frame's pixel shader invocations (pipeline statistics), 0 unknown.
+    Frame { target: Id, kind: u32, frame: u64, window: bool, gpu_ns: u64, gpu_span: [f64; 2], pixels_shaded: u64 },
     Readback { req: u32, status: u32, rect: [u32; 4], pixels: Vec<u8> },
     Pick { req: u32, ids: Vec<u32> },
 }
@@ -71,6 +72,8 @@ pub struct Timer {
     pub disjoint: ID3D11Query,
     pub begin: ID3D11Query,
     pub end: ID3D11Query,
+    /// The frame's pipeline statistics (its pixel shader invocations: overdraw measurements).
+    pub stats: Option<ID3D11Query>,
 }
 
 /// Timing query sets coming back from the completion thread for reuse.
@@ -87,7 +90,7 @@ impl Timers {
             unsafe { dev.device.CreateQuery(&D3D11_QUERY_DESC { Query: q, MiscFlags: 0 }, Some(&mut out)) }.ok()?;
             out
         };
-        Some(Timer { disjoint: make(D3D11_QUERY_TIMESTAMP_DISJOINT)?, begin: make(D3D11_QUERY_TIMESTAMP)?, end: make(D3D11_QUERY_TIMESTAMP)? })
+        Some(Timer { disjoint: make(D3D11_QUERY_TIMESTAMP_DISJOINT)?, begin: make(D3D11_QUERY_TIMESTAMP)?, end: make(D3D11_QUERY_TIMESTAMP)?, stats: make(D3D11_QUERY_PIPELINE_STATISTICS) })
     }
     fn give(&self, t: Timer) {
         lock(&self.0).push(t);
@@ -113,6 +116,17 @@ fn gpu_ns(dev: &Device, t: &Timer) -> (u64, [f64; 2]) {
         let f = dj.Frequency as f64;
         (((e - b) as u128 * 1_000_000_000 / dj.Frequency as u128) as u64, [b as f64 / f, e as f64 / f])
     }
+}
+
+/// The frame's pixel shader invocations (0 when unknown). The frame is complete: read without
+/// flushing.
+fn pixels_shaded(dev: &Device, t: &Timer) -> u64 {
+    let Some(q) = &t.stats else { return 0 };
+    let mut st = D3D11_QUERY_DATA_PIPELINE_STATISTICS::default();
+    let ok = unsafe {
+        (dev.ctx.vtable().GetData)(dev.ctx.as_raw(), q.as_raw(), &mut st as *mut _ as *mut _, std::mem::size_of_val(&st) as u32, D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32).0 == 0
+    };
+    if ok { st.PSInvocations } else { 0 }
 }
 
 pub enum Ticket {
@@ -288,17 +302,18 @@ fn complete(dev: &Device, mut batch: Batch, lost: bool, mailbox: &Mailbox, timer
         match ticket {
             Ticket::Frame { token, target, kind, frame, window, timer } => {
                 token.incarnation.done(frame);
-                let (gpu_ns, gpu_span) = match timer {
+                let (gpu_ns, gpu_span, pixels_shaded) = match timer {
                     Some(t) => {
-                        let ns = if lost { (0, [0.0; 2]) } else { gpu_ns(dev, &t) };
+                        let (ns, span) = if lost { (0, [0.0; 2]) } else { gpu_ns(dev, &t) };
+                        let px = if lost { 0 } else { pixels_shaded(dev, &t) };
                         timers.give(t);
-                        ns
+                        (ns, span, px)
                     }
-                    None => (0, [0.0; 2]),
+                    None => (0, [0.0; 2], 0),
                 };
                 // a frame of a lost device still finishes (nothing reached the glass): the app's
                 // frame accounting closes, the reset that follows makes it paint again
-                out.push((token, Event::Frame { target, kind, frame, window: window && !lost, gpu_ns, gpu_span }));
+                out.push((token, Event::Frame { target, kind, frame, window: window && !lost, gpu_ns, gpu_span, pixels_shaded }));
             }
             Ticket::Copy { token, req, rect } => {
                 out.push((token, Event::Readback { req, rect, status: if lost { readback::FAILED } else { readback::OK }, pixels: Vec::new() }));

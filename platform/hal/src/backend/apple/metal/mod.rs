@@ -280,7 +280,7 @@ impl Metal {
                     // the one place FrameDone is posted: the presenter, and the parent of a lent window
                     if !failed {
                         if partial { world.frame_partial(sid, target, frame); }
-                        world.frame_done(sid, target, kind, frame, gpu_ns, present_ns, gpu_span);
+                        world.frame_done(sid, target, kind, frame, gpu_ns, present_ns, gpu_span, 0);
                     }
                 }
                 Done::Surface { sid, window, w, h, buffer, .. } => match world.session_mut(sid) {

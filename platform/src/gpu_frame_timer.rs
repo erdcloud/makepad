@@ -86,6 +86,9 @@ pub fn set_enabled(on: bool) {
             s.done_len = 0;
             s.last_end = f64::NEG_INFINITY;
         }
+        if let Ok(mut p) = PIXELS.lock() {
+            p.clear();
+        }
     }
 }
 
@@ -116,6 +119,36 @@ pub fn record_pass(frame: u64, name: &str, start: f64, end: f64) {
         span.3 = end;
         s.open_len += 1;
     }
+}
+
+/// Pixel shader invocations per pass name: (name, invocations, packets),
+/// summed until [`take_pass_pixels`]. Backends that count them (D3D11's
+/// pipeline statistics) report each packet's; divided by the pass's pixels
+/// it is the pass's overdraw (how many times a pixel was shaded).
+static PIXELS: Mutex<Vec<(String, u64, u64)>> = Mutex::new(Vec::new());
+
+/// A packet of pass `name` ran its pixel shaders `invocations` times. Any
+/// thread.
+pub fn record_pass_pixels(name: &str, invocations: u64) {
+    if !enabled() {
+        return;
+    }
+    if let Ok(mut p) = PIXELS.lock() {
+        match p.iter_mut().find(|e| e.0 == name) {
+            Some(e) => {
+                e.1 += invocations;
+                e.2 += 1;
+            }
+            None => p.push((name.to_string(), invocations, 1)),
+        }
+    }
+}
+
+/// The pixel shader invocations recorded since the last call, per pass
+/// name: (name, invocations, packets), first-seen order. Empty when the
+/// backend does not count them.
+pub fn take_pass_pixels() -> Vec<(String, u64, u64)> {
+    PIXELS.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
 }
 
 /// Every pass of `frame` has been recorded: fold them into one timing.
