@@ -14,11 +14,16 @@ pub struct MaterialDesc {
     pub lighting: LightingModel,
     /// The frame's environment carries IBL (`Environment::ibl`).
     pub ibl: bool,
+    /// The `surface` hook never lowers the alpha it is given (it recolours,
+    /// it does not cut): an opaque material with one still draws through
+    /// the discard-free variant and keeps the early depth test. Unset, a
+    /// surface hook is taken to cut where its alpha falls under 0.5.
+    pub surface_keeps_alpha: bool,
 }
 
 impl Default for MaterialDesc {
     fn default() -> Self {
-        Self { kind: BaseKind::Pbr, blend: Blend::Opaque, lighting: LightingModel::Lit, ibl: false }
+        Self { kind: BaseKind::Pbr, blend: Blend::Opaque, lighting: LightingModel::Lit, ibl: false, surface_keeps_alpha: false }
     }
 }
 
@@ -64,7 +69,7 @@ pub fn plan(desc: &MaterialDesc, hooks: &HookSet) -> Result<VariantPlan, Materia
         }
     }
     let mask = desc.blend.can_discard();
-    let can_discard = mask || hooks.has(Hook::Surface);
+    let can_discard = mask || (hooks.has(Hook::Surface) && !desc.surface_keeps_alpha);
     let shadow = if !desc.blend.is_opaque() {
         ShadowVariant::None
     } else if hooks.has(Hook::Vertex) || mask {
@@ -104,6 +109,10 @@ mod tests {
         let p = plan(&masked, &hooks(&[Hook::Surface])).unwrap();
         assert_eq!(p.shadow, ShadowVariant::Derived { vertex: false, mask: true });
         assert!(p.can_discard);
+        let recolour = MaterialDesc { surface_keeps_alpha: true, ..Default::default() };
+        assert!(!plan(&recolour, &hooks(&[Hook::Surface])).unwrap().can_discard, "a surface that keeps its alpha cuts nothing");
+        let masked_recolour = MaterialDesc { blend: Blend::Mask { cutoff: 0.5 }, surface_keeps_alpha: true, ..Default::default() };
+        assert!(plan(&masked_recolour, &hooks(&[Hook::Surface])).unwrap().can_discard, "a Mask still cuts on its texture");
         let over = MaterialDesc { blend: Blend::Over, ..Default::default() };
         assert_eq!(plan(&over, &hooks(&[Hook::Vertex])).unwrap().shadow, ShadowVariant::None);
     }

@@ -426,6 +426,7 @@ impl Renderer {
             // (`ibl_ctl`, written when the lane binds the program:
             // renderer/stock_ibl.rs); an item always fills from the map.
             ibl: b.ibl,
+            surface_keeps_alpha: false,
         };
         let built = cx.try_with_vm(|vm| DrawSceneCustom::build(vm, &desc, &HookSet::new(), HookMask::ALL, Vec4f::default()));
         match built {
