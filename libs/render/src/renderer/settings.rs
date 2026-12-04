@@ -471,4 +471,17 @@ impl Renderer {
     pub fn set_ssao(&mut self, ssao: Option<(Texture, f32)>) {
         self.ssao = ssao;
     }
+
+    /// The clip matrix (`projection * view`, world to clip) the AO map
+    /// bound with [`Renderer::set_ssao`] was made with. An `SsaoPass`
+    /// parented under the scene pass runs BEFORE it, on the depth the
+    /// previous frame left: give it the previous frame's matrix and pass
+    /// the same one here, and every fragment reads its AO where it stood
+    /// in that frame. Without it (`None`, the default) the lanes read at
+    /// this frame's screen position, and while the camera moves each
+    /// crease's darkening trails by one frame's motion and snaps back
+    /// when it stops. Set it every frame with the map.
+    pub fn set_ssao_reproject(&mut self, clip_from_world: Option<Mat4f>) {
+        self.ssao_prev = clip_from_world;
+    }
 }

@@ -958,11 +958,18 @@ impl Renderer {
         // sampled, which is every game host's path.
         {
             let ssao = self.ssao.clone();
+            let prev = self.ssao_prev;
             let vars = &mut draw.base().draw_vars;
             match &ssao {
                 Some((tex, strength)) => {
                     vars.set_texture(7, tex);
-                    vars.set_uniform(cx.cx, live_id!(ssao_ctl), &[*strength, 0.0, 0.0, 0.0]);
+                    let reproject = if let Some(m) = prev {
+                        vars.set_uniform(cx.cx, live_id!(ssao_prev), &m.v);
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    vars.set_uniform(cx.cx, live_id!(ssao_ctl), &[*strength, reproject, 0.0, 0.0]);
                 }
                 None => {
                     vars.set_uniform(cx.cx, live_id!(ssao_ctl), &[0.0, 0.0, 0.0, 0.0]);

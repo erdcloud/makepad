@@ -468,6 +468,11 @@ pub struct Renderer {
     /// default, and what every game host leaves it at) writes the strength
     /// OFF, so the shaders never sample the slot.
     ssao: Option<(Texture, f32)>,
+    /// The clip matrix the bound AO map was made with, when that is not
+    /// this frame's (an `SsaoPass` on the previous frame's depth): the
+    /// lanes look each fragment up where it stood then. See
+    /// [`Renderer::set_ssao_reproject`].
+    ssao_prev: Option<Mat4f>,
     /// Follow-camera occluder fade (occluder_fade.rs); off unless a host
     /// sets a focus each frame.
     occluder: occluder_fade::OccluderFade,
@@ -793,6 +798,7 @@ impl Default for Renderer {
             lane_variants: Default::default(),
             pbr_materials_enabled: true,
             ssao: None,
+            ssao_prev: None,
             occluder: Default::default(),
             lm_remaps: Vec::new(),
             lm_ground: None,

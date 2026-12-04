@@ -172,8 +172,7 @@ script_mod! {
             let albedo = self.color_adjust(self.to_scene(alb) * self.to_lin(self.v_tint.xyz), self.tint, self.color_adjust_ctl)
             var sao = 1.0
             if self.ssao_ctl.x > 0.001 {
-                let sp = self.v_spos.xy / max(self.v_spos.w, 0.000001)
-                sao = 1.0 - (1.0 - self.ssao_map.sample_nearest(vec2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5)).x) * self.ssao_ctl.x
+                sao = 1.0 - (1.0 - self.ssao_at()) * self.ssao_ctl.x
             }
             let wrap = clamp(ndl * 0.7 + 0.3, 0.0, 1.0)
             let back = max(dot(v * (0.0 - 1.0), l), 0.0)

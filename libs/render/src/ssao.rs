@@ -28,9 +28,11 @@
 //!    exact shader expression, and the tests hold it to this law.
 //! 2. **The radius is WORLD-space metres** (~0.3 m): a crease's shadow is a
 //!    property of the building, so zooming must not grow it.
-//! 3. **The rotation is a hash of the pixel coordinate** — stable across
-//!    frames. A frame-varying rotation crawls; noise is only acceptable
-//!    because the bilateral blur behind it is depth-aware and stops at
+//! 3. **The rotation is a 4x4 interleaved pattern of the pixel
+//!    coordinate** — stable across frames, and of a period the blur
+//!    removes. A frame-varying rotation crawls; white noise survives the
+//!    blur as screen-fixed blotches that the surface slides under while
+//!    the camera moves. The bilateral blur is depth-aware and stops at
 //!    silhouettes.
 //! 4. **Distant occluders contribute nothing**: contribution fades to zero
 //!    once the occluder stands more than `2 × radius` in front — a roof
@@ -218,10 +220,25 @@ script_mod! {
             }
             let t = normalize(cross(up, n))
             let b = cross(n, t)
-            // Hash of the PIXEL coordinate, never of time: a rotation that
-            // varies per frame crawls over every surface.
+            // A 4x4 interleaved rotation (a Bayer order of 16 angles over
+            // each 4x4 pixel block), never of time: a rotation that varies
+            // per frame crawls over every surface. Not white noise either:
+            // the blur behind (Gaussian sigma 2.2 px) passes 0.3 % of a
+            // period-4 pattern but most of white noise's low frequencies,
+            // and that left blotches fixed to the SCREEN that the surface
+            // slid under whenever the camera moved (the toon steps of a
+            // game host turned them into dark specks popping on lawns).
             let pix = floor(uv * self.u_texel.zw)
-            let rot = fract(sin(dot(pix, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853
+            let bx = pix.x - floor(pix.x * 0.25) * 4.0
+            let by = pix.y - floor(pix.y * 0.25) * 4.0
+            let b2x = floor(bx * 0.5)
+            let b2y = floor(by * 0.5)
+            let b1x = bx - b2x * 2.0
+            let b1y = by - b2y * 2.0
+            // (Bayer 4x4: the 2x2 order of the low bits, then of the high)
+            let o1 = abs(b1x - b1y) * 2.0 + b1y
+            let o2 = abs(b2x - b2y) * 2.0 + b2y
+            let rot = ((o1 * 4.0 + o2) + 0.5) * 0.0625 * 6.2831853
 
             // ---- the hemisphere ----------------------------------------
             let radius = self.u_ao.x

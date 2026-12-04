@@ -168,6 +168,14 @@ script_mod! {
         // sample, so a scene that does not opt in shades exactly as before.
         ssao_map: texture_2d(float)
         ssao_ctl: uniform(vec4(0.0, 0.0, 0.0, 0.0))
+        // `ssao_ctl.y` 1: the map was made from the PREVIOUS frame's depth
+        // with this clip matrix (an `SsaoPass` the host parents under its
+        // scene pass runs before it, on what the depth target still holds),
+        // so the fragment looks its AO up where it stood in that frame.
+        // Read at this frame's screen position instead, every crease's
+        // darkening trails the camera by one frame's motion and jumps back
+        // when it stops.
+        ssao_prev: uniform(mat4x4f(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0))
         // ---- follow-camera occluder fade (occluder_fade.rs), OFF by default ----
         // occ_eye = the TRUE world eye; occ_focus = the filmed body's chest,
         // w = the clear length before it (0 = off, every other host).
@@ -197,6 +205,24 @@ script_mod! {
         ..mod.draw.ClusteredLighting,
         ..mod.draw.FastGiSampling,
 
+        // This fragment's screen-space AO (1 = open): the map at its screen
+        // position, or with `ssao_ctl.y` at its position in the frame the
+        // map was made from (open where it was off that screen).
+        ssao_at: fn() -> float {
+            var c = self.v_spos
+            if self.ssao_ctl.y > 0.5 {
+                c = self.ssao_prev * vec4(self.world.x, self.world.y, self.world.z, 1.0)
+                if c.w <= 0.000001 {
+                    return 1.0
+                }
+            }
+            let sp = c.xy / max(c.w, 0.000001)
+            let suv = vec2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5)
+            if suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0 {
+                return 1.0
+            }
+            return self.ssao_map.sample_nearest(suv).x
+        }
         dl_term: fn(wp: vec3, n: vec3, lp: vec4, lc: vec4) -> vec3 {
             if lp.w <= 0.0 {
                 return vec3(0.0, 0.0, 0.0)
@@ -631,9 +657,7 @@ script_mod! {
             // shadow-mapped terms never see this factor at all.
             var sao = 1.0
             if self.ssao_ctl.x > 0.001 {
-                let sp = self.v_spos.xy / max(self.v_spos.w, 0.000001)
-                let suv = vec2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5)
-                sao = 1.0 - (1.0 - self.ssao_map.sample_nearest(suv).x) * self.ssao_ctl.x
+                sao = 1.0 - (1.0 - self.ssao_at()) * self.ssao_ctl.x
             }
             // Baked light: A gates the analytic sun through a smoothstep over
             // the signed-distance field — the penumbra width is the decode

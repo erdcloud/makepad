@@ -379,9 +379,7 @@ script_mod! {
             // specular — never the sun's diffuse or its lobe.
             var sao = 1.0
             if self.ssao_ctl.x > 0.001 {
-                let sp = self.v_spos.xy / max(self.v_spos.w, 0.000001)
-                let suv = vec2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5)
-                sao = 1.0 - (1.0 - self.ssao_map.sample_nearest(suv).x) * self.ssao_ctl.x
+                sao = 1.0 - (1.0 - self.ssao_at()) * self.ssao_ctl.x
             }
             // Realtime cascades with clustered lamps read none of the baked
             // atlas (DrawSceneSkinned explains): its three reads are skipped.

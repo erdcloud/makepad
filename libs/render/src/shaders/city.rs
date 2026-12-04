@@ -155,9 +155,7 @@ script_mod! {
             let ao_direct = mix(1.0, ao, mix(0.75, 0.35, self.lin_ctl.x))
             var sao = 1.0
             if self.ssao_ctl.x > 0.001 {
-                let sp = self.v_spos.xy / max(self.v_spos.w, 0.000001)
-                let suv = vec2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5)
-                sao = 1.0 - (1.0 - self.ssao_map.sample_nearest(suv).x) * self.ssao_ctl.x
+                sao = 1.0 - (1.0 - self.ssao_at()) * self.ssao_ctl.x
             }
             let sun_all = mix(1.0, self.csm_vis(pos, self.v_csm_n, self.v_csm.w), self.csm_p.x)
             var local = self.v_dl
