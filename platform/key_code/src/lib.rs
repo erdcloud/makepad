@@ -248,6 +248,22 @@ impl KeyCode {
             "pageup" => KeyCode::PageUp,
             "pagedown" => KeyCode::PageDown,
             "numpadenter" => KeyCode::NumpadEnter,
+            "numpad0" => KeyCode::Numpad0,
+            "numpad1" => KeyCode::Numpad1,
+            "numpad2" => KeyCode::Numpad2,
+            "numpad3" => KeyCode::Numpad3,
+            "numpad4" => KeyCode::Numpad4,
+            "numpad5" => KeyCode::Numpad5,
+            "numpad6" => KeyCode::Numpad6,
+            "numpad7" => KeyCode::Numpad7,
+            "numpad8" => KeyCode::Numpad8,
+            "numpad9" => KeyCode::Numpad9,
+            "numpadequals" => KeyCode::NumpadEquals,
+            "numpadsubtract" => KeyCode::NumpadSubtract,
+            "numpadadd" => KeyCode::NumpadAdd,
+            "numpaddecimal" => KeyCode::NumpadDecimal,
+            "numpadmultiply" => KeyCode::NumpadMultiply,
+            "numpaddivide" => KeyCode::NumpadDivide,
             "arrowup" | "up" => KeyCode::ArrowUp,
             "arrowdown" | "down" => KeyCode::ArrowDown,
             "arrowleft" | "left" => KeyCode::ArrowLeft,
@@ -750,3 +766,17 @@ impl DeJson for KeyCode {
 }
 
 pub mod android;
+
+#[cfg(test)]
+mod name_tests {
+    use super::KeyCode;
+
+    #[test]
+    fn the_numpad_keys_have_names() {
+        assert_eq!(KeyCode::from_name("Numpad2"), Some(KeyCode::Numpad2));
+        assert_eq!(KeyCode::from_name("numpad0"), Some(KeyCode::Numpad0));
+        assert_eq!(KeyCode::from_name("NumpadAdd"), Some(KeyCode::NumpadAdd));
+        assert_eq!(KeyCode::from_name("NumpadDivide"), Some(KeyCode::NumpadDivide));
+        assert_eq!(KeyCode::from_name("NumpadEnter"), Some(KeyCode::NumpadEnter));
+    }
+}
