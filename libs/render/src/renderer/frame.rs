@@ -1004,6 +1004,7 @@ impl Renderer {
             transform.v[14] = camera_pos.z;
             let hdr = self.hdr_output;
             let exposure = self.hdr_exposure;
+            let sky_alpha = self.sky_alpha;
             match self.dome_draw(cx.cx, sky_frame.as_ref(), sky_control, draws.sky, draws.sky_analytic.as_deref_mut()) {
                 DomeDraw::Analytic(sa, f, gain) => {
                     sa.cube.transform = transform;
@@ -1011,7 +1012,7 @@ impl Renderer {
                     sa.cube.cube_size = vec3(800.0, 800.0, 800.0);
                     // rgb: the authored palette's tint of the day dome.
                     // a: the alpha the dome writes (set_sky_alpha).
-                    sa.cube.color = vec4(f.dome_tint.x, f.dome_tint.y, f.dome_tint.z, self.sky_alpha);
+                    sa.cube.color = vec4(f.dome_tint.x, f.dome_tint.y, f.dome_tint.z, sky_alpha);
                     sa.cube.depth_clip = 1.0;
                     sa.pz_y = f.pz_y;
                     sa.pz_x = f.pz_x;
@@ -1062,7 +1063,7 @@ impl Renderer {
                     draw.cube.transform = transform;
                     draw.cube.cube_pos = vec3(0.0, 0.0, 0.0);
                     draw.cube.cube_size = vec3(800.0, 800.0, 800.0);
-                    draw.cube.color = vec4(1.0, 1.0, 1.0, self.sky_alpha);
+                    draw.cube.color = vec4(1.0, 1.0, 1.0, sky_alpha);
                     draw.cube.depth_clip = 1.0;
                     // An authored dome is art: the HDR lane shows it at its
                     // authored brightness (linear, pre-divided by exposure).
