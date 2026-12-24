@@ -7,9 +7,14 @@ description = "Low-latency LAN voice chat core in safe Rust, no dependencies: UD
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/makepad/makepad/"
 
+[package.metadata.makepad.fuzz]
+"test:fuzz" = { targets = ["jitter", "adpcm", "ogg_page"], minutes = 5 }
+
 [dependencies]
 
 [dev-dependencies]
 # Only for the codec test that cross-checks our Ogg pages against an
 # independent reader; consumers of this crate stay dependency-free.
 makepad-audio-decode = { path = "../audio_decode" }
+# tests/fuzz.rs: the voice fuzz targets. Path only, so publishing drops it.
+makepad-fuzz = { path = "../fuzz" }

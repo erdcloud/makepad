@@ -10,4 +10,3 @@ metadata.makepad-auto-version = "oD0L5c3G2VuWsqkFkpgKSat_PMo="
 
 [dependencies]
 makepad-live-id = { path = "../live_id", version = "1.0.0" }
-makepad-error-log = { path = "../error_log", version = "1.0.0" }
