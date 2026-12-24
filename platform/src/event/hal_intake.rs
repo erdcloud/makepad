@@ -501,7 +501,10 @@ impl Cx {
             HalEvent::Ime { window: _, kind, start, end, text } => {
                 let input = String::from_utf8_lossy(text).into_owned();
                 // a composition preview replaces the previous preview; a commit replaces it when
-                // it ends a composition or names a replaced range
+                // it ends a composition or names a replaced range. Both replace the last input, so
+                // the event names the composed range of a preview: a field can then tell a syllable
+                // still being composed from a finished one, which the next preview must not replace
+                let composition = matches!(kind, input::ime::START | input::ime::UPDATE).then(|| 0..input.chars().count());
                 let (input, replace_last) = match kind {
                     input::ime::START | input::ime::UPDATE => {
                         self.hal.composing = true;
@@ -516,7 +519,7 @@ impl Cx {
                         (input, end != start)
                     }
                 };
-                self.call_event_handler(&Event::TextInput(TextInputEvent { input, replace_last, was_paste: false, ..Default::default() }));
+                self.call_event_handler(&Event::TextInput(TextInputEvent { input, replace_last, was_paste: false, composition, ..Default::default() }));
             }
 
             // ---- windows
