@@ -16,6 +16,36 @@ use makepad_apple_sys::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Asks GameController to keep delivering pad events while the app is in the background.
+///
+/// `+[GCController setShouldMonitorBackgroundEvents:]` starts the framework's HID monitors, and on
+/// macOS 13 that path asserts that it runs on the main queue
+/// (`-[_GCControllerManager setupHIDMonitor:]` -> `dispatch_assert_queue(main)`): called from the
+/// HAL thread, as `GameInput::new` is, the process died with SIGILL a few seconds after the game
+/// asked for game input. So the call goes to the main thread (queued, never waited for: the main
+/// thread may itself be waiting on the HAL, and the request is made as the session starts). A caller already on the main thread calls it
+/// directly. Without a running window system (no main loop to queue to) nothing is in the
+/// background to be watched, and the request is dropped.
+fn monitor_background_events() {
+    fn set() {
+        unsafe {
+            let gc_controller_class = class!(GCController);
+            let sel_monitor = Sel::register("setShouldMonitorBackgroundEvents:");
+            if msg_send![gc_controller_class, respondsToSelector: sel_monitor] {
+                let () = msg_send![gc_controller_class, setShouldMonitorBackgroundEvents: YES];
+            }
+        }
+    }
+    let on_main_thread: BOOL = unsafe { msg_send![class!(NSThread), isMainThread] };
+    if on_main_thread == YES {
+        set();
+    } else {
+        // `dispatch_main` also takes work before the first session opened (the request is made
+        // as the session starts), where `on_main` would refuse it
+        let _queued = crate::backend::apple::shell::dispatch_main(set);
+    }
+}
+
 /// Controllers the GameController framework announced and the poll has not taken in yet.
 #[derive(Default)]
 pub struct Connections {
@@ -51,10 +81,7 @@ impl GameInput {
         let connections = Arc::new(Mutex::new(Connections::default()));
         unsafe {
             let gc_controller_class = class!(GCController);
-            let sel_monitor = Sel::register("setShouldMonitorBackgroundEvents:");
-            if msg_send![gc_controller_class, respondsToSelector: sel_monitor] {
-                let () = msg_send![gc_controller_class, setShouldMonitorBackgroundEvents: YES];
-            }
+            monitor_background_events();
 
             let center: ObjcId = msg_send![class!(NSNotificationCenter), defaultCenter];
             let (list, ring) = (connections.clone(), signal.clone());
