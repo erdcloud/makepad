@@ -154,6 +154,9 @@ struct ViewGrid {
 pub struct ClusteredLights {
     pub(crate) shadows: crate::local_shadows::LocalShadows,
     lights: Vec<LmLight>,
+    /// A lamp of the frame is a rectangle ([`LmLight::area`]), within the
+    /// budget or not: the lanes' shader must not change as the eye moves.
+    areas: bool,
     active: Vec<bool>,
     scene: ClusterGrid,
     views: Vec<ViewGrid>,
@@ -212,6 +215,7 @@ impl Default for ClusteredLights {
         Self {
             shadows: Default::default(),
             lights: Vec::new(),
+            areas: false,
             active: Vec::new(),
             scene: ClusterGrid::default(),
             views: Vec::new(),
@@ -318,6 +322,7 @@ impl ClusteredLights {
 
     fn build(&mut self, lights: &[LmLight], camera: Option<(Mat4f, Mat4f)>) {
         let rejected = self.filter_lights(lights, camera);
+        self.areas = lights.iter().any(|l| l.area.is_some());
         self.scene.assign(&self.lights, camera);
         self.scene.stats.rejected_lights = rejected;
     }
@@ -417,6 +422,11 @@ impl ClusteredLights {
     /// Whether the lamps' shadow maps are on in a lane `bind` switched on.
     pub fn shadows_active(&self, enabled: bool) -> bool {
         self.active(enabled) && self.shadows.active()
+    }
+
+    /// Whether a lamp in a lane `bind` switched on is a rectangle.
+    pub fn areas_active(&self, enabled: bool) -> bool {
+        self.active(enabled) && self.areas
     }
 
     pub fn bind(&self, cx: &Cx, vars: &mut DrawVars, enabled: bool) {

@@ -99,6 +99,8 @@ pub(crate) struct Features {
     pub cluster: bool,
     /// The lamps' shadow maps (`local_shadow_visibility`).
     pub local_shadows: bool,
+    /// A lamp is a rectangle (`cluster_area`, the widest code of a lit lane).
+    pub area_lights: bool,
     /// Extra surface/specular outputs, installed only on opaque lit variants.
     pub reflections: bool,
     /// The host's element table (`elem_map` + `elem_ctl`) is bound: the models
@@ -169,6 +171,8 @@ script_mod! {
         cluster_lights: fn(wp: vec3, normal: vec3, eye: vec3, albedo: vec3, roughness: float, metallic: float, pbr: float) -> vec3 { return vec3(0.0, 0.0, 0.0) }
         cluster_lights_f0: fn(wp: vec3, normal: vec3, eye: vec3, albedo: vec3, roughness: float, metallic: float, pbr: float, f0: vec3) -> vec3 { return vec3(0.0, 0.0, 0.0) }
         local_shadow_visibility: fn(index: float, wp: vec3, normal: vec3, light_pos: vec3, radius: float) -> float { return 1.0 }
+        // No lamp is a rectangle: no light row asks for this.
+        cluster_area: fn(pos: vec4, color: vec4, direction: vec4, wp: vec3, n: vec3, view: vec3, f0: vec3, dalb: vec3, a2: float, pa: vec4, pbr: float) -> vec3 { return vec3(0.0, 0.0, 0.0) }
         // Clustered lights on: the per-draw light slots are not summed and a
         // lamp pool does not fill the sun's shadow (their cluster_on branch).
         dl_sum: fn(wp: vec3, n: vec3) -> vec3 { return vec3(0.0, 0.0, 0.0) }
@@ -225,7 +229,7 @@ impl Renderer {
         let (gi, gi_debug) = self.gi.shader_features();
         let settled = crate::gpu_lightmap::dynamic_shadow_tiers(self.gpu_baker.mode()).static_csm;
         let csm = settled || self.gpu_baker.csm_binding().is_some_and(|(frame, _, _)| frame.on);
-        Features { clip: true, gi, gi_screen: false, gi_debug, csm, settled, csm_debug: csm && self.shadow_debug, cluster: self.clustered.active(self.clustered_enabled), local_shadows: self.clustered.shadows_active(self.clustered_enabled), reflections: self.ssr.active(), paint: self.paint_bound(), host_cut: self.host_cut_bound(), blend: true }
+        Features { clip: true, gi, gi_screen: false, gi_debug, csm, settled, csm_debug: csm && self.shadow_debug, cluster: self.clustered.active(self.clustered_enabled), local_shadows: self.clustered.shadows_active(self.clustered_enabled), area_lights: self.clustered.areas_active(self.clustered_enabled), reflections: self.ssr.active(), paint: self.paint_bound(), host_cut: self.host_cut_bound(), blend: true }
     }
 
     /// A traced caster selects its Outside shader before the cascades, light grid
@@ -237,7 +241,7 @@ impl Renderer {
             clip: true, gi, gi_screen: false, gi_debug: gi && self.gi.debug() != crate::GiDebug::Off,
             // Keep realtime sampling available across Off and night. Both bind csm_p.x = 0.
             csm: true, settled: crate::gpu_lightmap::dynamic_shadow_tiers(self.gpu_baker.mode()).static_csm,
-            csm_debug: self.shadow_debug, cluster: self.clustered_enabled, local_shadows: self.clustered_enabled,
+            csm_debug: self.shadow_debug, cluster: self.clustered_enabled, local_shadows: self.clustered_enabled, area_lights: self.clustered_enabled,
             reflections: self.ssr.active(), paint: self.paint_bound(), host_cut: self.host_cut_bound(),
             // The traced lane draws its surfaces opaque (draw_models.rs).
             blend: false,
@@ -471,7 +475,7 @@ pub(crate) fn scene_variant(vm: &mut ScriptVm, base: ScriptObject, features: Fea
     // The cascade debug view also samples visibility on unlit lanes.
     let sample_csm = features.csm && (lit || features.csm_debug);
     // (when to replace, the method, its replacement)
-    let replace: [(bool, LiveId, LiveId); 26] = [
+    let replace: [(bool, LiveId, LiveId); 27] = [
         (!features.clip, id!(clip), id!(clip)),
         (!features.gi || !lit, id!(gi_ambient), id!(gi_ambient)),
         (!features.gi || !lit, id!(gi_ambient_at), id!(gi_ambient_at)),
@@ -487,6 +491,7 @@ pub(crate) fn scene_variant(vm: &mut ScriptVm, base: ScriptObject, features: Fea
         (!features.cluster || !lit, id!(cluster_lights), id!(cluster_lights)),
         (!features.cluster || !lit, id!(cluster_lights_f0), id!(cluster_lights_f0)),
         (!features.local_shadows || !lit, id!(local_shadow_visibility), id!(local_shadow_visibility)),
+        (!features.area_lights || !lit, id!(cluster_area), id!(cluster_area)),
         (features.cluster, id!(dl_sum), id!(dl_sum)),
         (features.cluster, id!(dl_sum_gated), id!(dl_sum)),
         (features.cluster, id!(sun_filled), id!(sun_filled)),
@@ -747,6 +752,54 @@ pub(crate) mod tests {
         });
     }
 
+    /// A value the lamp loop runs across holds a register through all of it,
+    /// so the surface's own terms are computed after the loop.
+    #[test]
+    fn the_lamp_loop_runs_before_the_surfaces_other_terms() {
+        let mut cx = shader_cx();
+        cx.with_vm(|vm| {
+            let base = vm.heap().type_default_for_id(ModelLane::Pbr.type_id()).unwrap();
+            let features = Features { cluster: true, csm: true, gi: true, local_shadows: true, ..Default::default() };
+            let obj = variant_object(vm, base, features, true).unwrap_or(base);
+            let compiled = crate::shaders::compile_scene_webgl2(vm, obj, "lamps first");
+            let shade = crate::shaders::lowered_fn_body(compiled.view().glsl_fragment, "shade_mr_surface_at").expect("the lit surface");
+            let at = |call: &str| shade.find(call).unwrap_or_else(|| panic!("no {call} in {shade}"));
+            let lamps = at("io_cluster_lights_f0(");
+            for term in ["io_ssao_for(", "io_model_lightmap_at(", "io_sun_filled(", "io_mat_ambient(", "io_gi_surface_ambient(", "io_sky_env_lit("] {
+                assert!(lamps < at(term), "{term} before the lamps: {shade}");
+            }
+        });
+    }
+
+    /// A rectangle's code is the widest a lit program has: one whose lamps
+    /// are all points and cones is built without it.
+    #[test]
+    fn only_a_rectangle_among_the_lamps_brings_its_code_into_the_shader() {
+        use crate::lightmap::{AreaRect, LmLight};
+        let mut cx = shader_cx();
+        let lamp = LmLight::omni(Vec3f::default(), Vec3f::all(1.0), 4.0);
+        let area = Some(AreaRect { tangent: vec3f(1.0, 0.0, 0.0), half_width: 0.5, half_height: 0.5 });
+        let rectangle = LmLight { area, ..lamp.clone() };
+        let mut renderer = Renderer::default();
+        // The budget drops the weakest lamps for the view: the shader stays.
+        let bright = LmLight { color: Vec3f::all(1.0e4), ..lamp.clone() };
+        let mut over = vec![bright; renderer.clustered.config().max_lights];
+        over.push(rectangle.clone());
+        for (lamps, area_lights) in [(vec![lamp.clone()], false), (vec![lamp.clone(), rectangle], true), (over, true), (vec![lamp], false)] {
+            renderer.clustered.update(&mut cx, &lamps, None);
+            let features = renderer.lane_features();
+            assert!(features.cluster);
+            assert_eq!(features.area_lights, area_lights);
+            cx.with_vm(|vm| {
+                let base = vm.heap().type_default_for_id(ModelLane::Pbr.type_id()).unwrap();
+                let obj = variant_object(vm, base, features, true).unwrap_or(base);
+                let compiled = crate::shaders::compile_scene_webgl2(vm, obj, "rectangle lamps");
+                let body = crate::shaders::lowered_fn_body(compiled.view().glsl_fragment, "cluster_area").expect("the lamp loop asks for it");
+                assert_eq!(body.contains("sin("), area_lights, "{body}");
+            });
+        }
+    }
+
     /// The AO map may be a frame old ([`Renderer::set_ssao_reproject`]): no
     /// lane reads it but where the fragment stood when it was made.
     #[test]
@@ -877,7 +930,7 @@ pub(crate) mod tests {
             for (clip, reflections) in [(false, false), (false, true), (true, true)] {
                 let features = Features {
                     clip, gi: true, gi_screen: false, gi_debug: true, csm: true, settled: false,
-                    csm_debug: true, cluster: true, local_shadows: true, reflections, paint: true, host_cut: true, blend: true,
+                    csm_debug: true, cluster: true, local_shadows: true, area_lights: true, reflections, paint: true, host_cut: true, blend: true,
                 };
                 let label = format!("outside sphere {features:?}");
                 let obj = textured.scene_object(vm, features, false).expect("textured sphere variant");
@@ -2029,7 +2082,7 @@ pub(crate) mod tests {
                 Features { clip: true, ..lit_world },
                 Features { settled: false, ..lit_world },
                 Features { gi_screen: false, ..lit_world },
-                Features { gi: true, gi_screen: true, gi_debug: true, csm: true, settled: false, csm_debug: true, cluster: true, local_shadows: true, clip: false, reflections: false, paint: true, host_cut: true, blend: true },
+                Features { gi: true, gi_screen: true, gi_debug: true, csm: true, settled: false, csm_debug: true, cluster: true, local_shadows: true, area_lights: true, clip: false, reflections: false, paint: true, host_cut: true, blend: true },
             ] {
                 for (lane, _) in STAGED_LANES {
                     if features.reflections && !matches!(lane, ModelLane::Pbr | ModelLane::Splat) { continue }
