@@ -722,7 +722,13 @@ impl IrFunction {
     /// fault or has effects is guarded: an indexed read, a texel fetch, a call,
     /// an atomic, barrier or cross-lane op, an integer division by a variable.
     pub fn trivially_pure(&self, e: ExprId) -> bool {
-        let pure = |e: ExprId| e == NO_EXPR || self.trivially_pure(e);
+        self.pure_with(e, &[])
+    }
+
+    /// [`Self::trivially_pure`], a call to a function marked in `harmless`
+    /// ([`IrModule::harmless_calls`]) counting as pure when its arguments are.
+    pub(crate) fn pure_with(&self, e: ExprId, harmless: &[bool]) -> bool {
+        let pure = |e: ExprId| e == NO_EXPR || self.pure_with(e, harmless);
         match &self.exprs[e as usize].kind {
             ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Param(_) | ExprKind::Global(_)
             | ExprKind::PassMatrix(_) | ExprKind::InstanceIndex | ExprKind::InstanceTexWord(_)
@@ -736,6 +742,7 @@ impl IrFunction {
             ExprKind::Builtin(op, args) => op.speculatable() && args.iter().all(|a| pure(*a)),
             // A sampler clamps or wraps; implicit derivatives also want it outside divergent flow.
             ExprKind::Sample(s) => [s.coord, s.lod, s.dx, s.dy, s.reference].into_iter().all(pure),
+            ExprKind::Call(callee, args) => harmless.get(*callee as usize) == Some(&true) && args.iter().all(|a| pure(*a)),
             _ => false,
         }
     }
@@ -753,7 +760,12 @@ impl IrFunction {
     }
 
     pub fn needs_short_circuit(&self, e: ExprId) -> bool {
-        matches!(self.exprs[e as usize], Expr { ty: TY_BOOL, kind: ExprKind::Binary(BinOp::LogicAnd | BinOp::LogicOr, _, b) } if !self.trivially_pure(b))
+        self.needs_short_circuit_with(e, &[])
+    }
+
+    /// [`Self::needs_short_circuit`] by [`Self::pure_with`].
+    pub(crate) fn needs_short_circuit_with(&self, e: ExprId, harmless: &[bool]) -> bool {
+        matches!(self.exprs[e as usize], Expr { ty: TY_BOOL, kind: ExprKind::Binary(BinOp::LogicAnd | BinOp::LogicOr, _, b) } if !self.pure_with(b, harmless))
     }
 }
 

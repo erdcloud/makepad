@@ -158,13 +158,43 @@ fn calls_and_vectors() {
         assert_eq!(text.matches("first(").count(), 1, "{text}");
         assert!(text.find("first(").unwrap() < text.find("[branch] if").unwrap(), "left call must precede RHS branch: {text}");
 
-        // A call is guarded even when it has no resource operand: it may write (`a || f() || g()`
-        // with f and g each writing one slot raced when both ran).
+        // A call that does nothing but compute stays plain in HLSL, as arithmetic does (SPIR-V
+        // branches round any call).
         let f = &mut m.functions[0];
         let a = f.expr(ExprKind::Lit(IrLit::Bool(true)), TY_BOOL);
         let result = f.expr(ExprKind::Binary(op, a, call), TY_BOOL);
         f.body[0] = Stmt::Return(result);
-        assert_eq!(branches(&m), (1, 1));
+        assert_eq!(branches(&m), (1, 0));
+
+        // One that writes is guarded (`a || f() || g()` with f and g each writing one slot raced
+        // when both ran), one that reads what can fault, one that discards or may not end; and
+        // one that calls such a one.
+        let array = m.globals[0].ty;
+        for case in ["write", "read", "discard", "loop", "nested"] {
+            let mut m = m.clone();
+            let f = &mut m.functions[2];
+            let buf = f.expr(ExprKind::Global(0), array);
+            let zero = f.expr(ExprKind::Lit(IrLit::U32(0)), TY_U32);
+            let slot = f.expr(ExprKind::Index(buf, zero), TY_F32);
+            let one = f.expr(ExprKind::Lit(IrLit::F32(1.0)), TY_F32);
+            match case {
+                "write" | "nested" => f.body.insert(0, Stmt::Assign(slot, one)),
+                "read" => f.body.insert(0, Stmt::Expr(slot)),
+                "discard" => f.body.insert(0, Stmt::Discard),
+                _ => f.body.insert(0, Stmt::Loop(vec![Stmt::Break])),
+            }
+            if case == "nested" {
+                let mut outer = IrFunction::new("outer".into(), TY_BOOL);
+                let inner = outer.expr(ExprKind::Call(2, vec![]), TY_BOOL);
+                outer.body.push(Stmt::Return(inner));
+                m.functions.push(outer);
+                let callee = m.functions.len() as u32 - 1;
+                m.functions[0].exprs[call as usize].kind = ExprKind::Call(callee, vec![]);
+            }
+            let mut text = String::new();
+            TextCx::new(&m, Dialect::Hlsl, false).function(0, &mut text);
+            assert_eq!(text.matches("[branch] if").count(), 1, "{case}: {text}");
+        }
 
         // Boolean vectors remain componentwise even for a nontrivial RHS.
         let vector = m.vec_ty(2, IrScalar::Bool);

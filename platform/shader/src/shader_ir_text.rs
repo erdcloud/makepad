@@ -34,6 +34,8 @@ pub struct TextCx<'a> {
     pub dialect: Dialect,
     /// Checked once at the first discard, including derivatives in callees.
     module_has_derivatives: Option<bool>,
+    /// HLSL: the module's harmless calls ([`IrModule::harmless_calls`]), found once.
+    harmless_calls: Option<Vec<bool>>,
     /// XR variant: the pass matrices select by the view.
     pub xr: bool,
     /// Helpers the printed code calls (the module printer emits them).
@@ -97,6 +99,7 @@ impl<'a> TextCx<'a> {
             compute: None,
             dialect,
             module_has_derivatives: None,
+            harmless_calls: None,
             xr,
             needs_inverse: false,
             needs_pass_helpers: false,
@@ -1550,11 +1553,15 @@ impl<'a> TextCx<'a> {
     // ---- statements ----
 
     pub fn stmts(&mut self, f: &IrFunction, stmts: &[Stmt], indent: usize, out: &mut String) {
-        if self.hlsl() && crate::shader_ir_short_circuit::needed(f, stmts) {
-            let mut lowered = f.clone();
-            let stmts = crate::shader_ir_short_circuit::lower(&mut lowered, stmts);
-            self.stmts(&lowered, &stmts, indent, out);
-            return;
+        if self.hlsl() {
+            let m = self.m;
+            let harmless = self.harmless_calls.get_or_insert_with(|| m.harmless_calls());
+            if crate::shader_ir_short_circuit::needed(f, stmts, harmless) {
+                let mut lowered = f.clone();
+                let stmts = crate::shader_ir_short_circuit::lower(&mut lowered, stmts, harmless);
+                self.stmts(&lowered, &stmts, indent, out);
+                return;
+            }
         }
         for s in stmts {
             self.stmt(f, s, indent, out);
