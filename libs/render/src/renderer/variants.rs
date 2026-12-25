@@ -162,6 +162,8 @@ script_mod! {
             if color.w < 0.999 { return color }
             return vec4(self.output_dither(color.xyz, wp), color.w)
         }
+        // No debug view: the screen cache's hit view (view 7) is not asked for.
+        gi_display_at: fn(color: vec4, wp: vec3, n_geo: vec3, n: vec3) -> vec4 { return self.gi_display(color, wp, n) }
         csm_vis: fn(wp: vec3, n: vec3, ndl: float) -> float { return 1.0 }
         csm_debug_view: fn(color: vec4, wp: vec3, n: vec3) -> vec4 { return color }
         cluster_lights: fn(wp: vec3, normal: vec3, eye: vec3, albedo: vec3, roughness: float, metallic: float, pbr: float) -> vec3 { return vec3(0.0, 0.0, 0.0) }
@@ -469,7 +471,7 @@ pub(crate) fn scene_variant(vm: &mut ScriptVm, base: ScriptObject, features: Fea
     // The cascade debug view also samples visibility on unlit lanes.
     let sample_csm = features.csm && (lit || features.csm_debug);
     // (when to replace, the method, its replacement)
-    let replace: [(bool, LiveId, LiveId); 25] = [
+    let replace: [(bool, LiveId, LiveId); 26] = [
         (!features.clip, id!(clip), id!(clip)),
         (!features.gi || !lit, id!(gi_ambient), id!(gi_ambient)),
         (!features.gi || !lit, id!(gi_ambient_at), id!(gi_ambient_at)),
@@ -477,6 +479,7 @@ pub(crate) fn scene_variant(vm: &mut ScriptVm, base: ScriptObject, features: Fea
         (!features.gi || !lit, id!(gi_specular_occlusion), id!(gi_specular_occlusion)),
         (!features.gi, id!(gi_display), id!(gi_display)),
         (features.gi && !features.gi_debug, id!(gi_display), id!(gi_display_plain)),
+        (!features.gi_debug, id!(gi_display_at), id!(gi_display_at)),
         (!sample_csm, id!(csm_vis), id!(csm_vis)),
         (!sample_csm, id!(csm_vis_fast), id!(csm_vis)),
         (sample_csm && features.settled, id!(csm_vis), id!(csm_vis_fast)),
@@ -707,6 +710,22 @@ pub(crate) mod tests {
                     }
                     assert!(finish.contains("io_mat_finish(") && finish.contains("io_to_display("), "{features:?}: {finish}");
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn the_hit_view_leaves_the_shader_with_the_other_gi_debug_views() {
+        let mut cx = shader_cx();
+        cx.with_vm(|vm| {
+            let base = vm.heap().type_default_for_id(ModelLane::Pbr.type_id()).unwrap();
+            for (gi, gi_debug) in [(false, false), (true, false), (true, true)] {
+                let features = Features { gi, gi_debug, ..Default::default() };
+                let obj = variant_object(vm, base, features, true).unwrap_or(base);
+                let compiled = crate::shaders::compile_scene_webgl2(vm, obj, "GI display");
+                let display = crate::shaders::lowered_fn_body(compiled.view().glsl_fragment, "gi_display_at").expect("the lit surface's display");
+                assert_eq!(display.contains("uni_gi_debug"), gi_debug, "{features:?}: {display}");
+                assert!(display.contains("io_gi_display("), "{features:?}: {display}");
             }
         });
     }
