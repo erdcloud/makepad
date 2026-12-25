@@ -506,6 +506,8 @@ script_mod! {
         to_display: fn(linear: vec3) -> vec3 {
             // The HDR lane writes scene-referred light: the composite maps it.
             if self.lin_ctl.x > 0.5 { return linear }
+            // Off: as it came, not a curve and three powers weighed by zero.
+            if self.display.x <= 0.0 { return linear }
             let mapped = clamp(
                 (linear * (linear * 2.51 + vec3(0.03, 0.03, 0.03)))
                     / (linear * (linear * 2.43 + vec3(0.59, 0.59, 0.59))

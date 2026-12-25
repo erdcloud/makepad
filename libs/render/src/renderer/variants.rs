@@ -731,15 +731,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_display_space_host_pays_for_no_decode() {
+    fn a_display_space_host_pays_for_neither_end_of_the_scene_referred_lane() {
         let mut cx = shader_cx();
         cx.with_vm(|vm| {
             for lane in [ModelLane::Diffuse, ModelLane::Pbr, ModelLane::Splat] {
                 let base = vm.heap().type_default_for_id(lane.type_id()).unwrap();
-                let compiled = crate::shaders::compile_scene_webgl2(vm, base, "texel decode");
-                let decode = crate::shaders::lowered_fn_body(compiled.view().glsl_fragment, "to_scene").expect("the lane decodes its texels");
-                let (same, power) = (decode.find("return p_encoded"), decode.find("pow("));
-                assert!(same.is_some() && same < power, "the texel returns as it came before any power: {decode}");
+                let compiled = crate::shaders::compile_scene_webgl2(vm, base, "display space");
+                for (end, input) in [("to_scene", "return p_encoded"), ("to_display", "return p_linear")] {
+                    let body = crate::shaders::lowered_fn_body(compiled.view().glsl_fragment, end).expect("the lane has both ends");
+                    // `to_display` also returns its input in the HDR lane.
+                    let same = body.match_indices(input).last().map(|(at, _)| at);
+                    assert!(body.contains("uni_display.x <= 0.0") && same.is_some() && same < body.find("pow("), "{end}: {body}");
+                }
             }
         });
     }
