@@ -50,8 +50,8 @@ pub struct VariantPlan {
 pub fn plan(desc: &MaterialDesc, hooks: &HookSet) -> Result<VariantPlan, MaterialError> {
     let unlit = desc.kind == BaseKind::Unlit || desc.lighting == LightingModel::Unlit;
     let lit_hooks = hooks.has(Hook::Light) || hooks.has(Hook::Lighting);
-    if unlit && lit_hooks {
-        return Err(MaterialError::new("an Unlit material has no lighting to hook: use a Pbr base for `light` or `lighting`"));
+    if unlit && (lit_hooks || hooks.has(Hook::Lamp)) {
+        return Err(MaterialError::new("an Unlit material has no lighting to hook: use a Pbr base for `light`, `lamp` or `lighting`"));
     }
     let mut builtins = Vec::new();
     if unlit {
@@ -123,7 +123,11 @@ mod tests {
         assert_eq!(p.builtins, vec![Builtin::HookedCompose, Builtin::Ibl]);
         let unlit = MaterialDesc { kind: BaseKind::Unlit, ibl: true, ..Default::default() };
         assert_eq!(plan(&unlit, &HookSet::new()).unwrap().builtins, vec![Builtin::Unlit], "unlit takes no IBL");
-        assert!(plan(&unlit, &hooks(&[Hook::Lighting])).is_err());
+        for lit in [Hook::Light, Hook::Lamp, Hook::Lighting] {
+            assert!(plan(&unlit, &hooks(&[lit])).is_err(), "{lit:?}");
+        }
+        let lamps = plan(&MaterialDesc::default(), &hooks(&[Hook::Lamp])).unwrap();
+        assert!(lamps.builtins.is_empty(), "the lamps reach the stock composition already lit");
         let flat = MaterialDesc { lighting: LightingModel::Unlit, ..Default::default() };
         assert_eq!(plan(&flat, &hooks(&[Hook::Surface])).unwrap().builtins, vec![Builtin::Flat], "a lit base drawn unlit keeps its params");
     }

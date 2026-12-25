@@ -27,11 +27,19 @@ pub enum Hook {
     MetalRough,
     /// `light: fn(radiance: vec3, l: vec3, n: vec3, v: vec3, brdf: vec3) -> vec3`:
     /// one light's contribution, once per light (the sun with its cascaded
-    /// shadow and every clustered light). `radiance` is the light arriving
-    /// (colour, falloff and shadow), `l` the direction toward the light, `v`
-    /// toward the eye, `brdf` the stock response per unit radiance (N.L,
-    /// diffuse and specular). The stock body is `radiance * brdf`.
+    /// shadow and, without a `lamp` hook, every clustered light). `radiance`
+    /// is the light arriving (colour, falloff and shadow), `l` the direction
+    /// toward the light, `v` toward the eye, `brdf` the stock response per
+    /// unit radiance (N.L, diffuse and specular). The stock body is
+    /// `radiance * brdf`.
     Light,
+    /// `lamp: fn(radiance: vec3, l: vec3, n: vec3, v: vec3, brdf: vec3) -> vec3`:
+    /// the same for the clustered lights alone; `light` is then the sun's.
+    /// For a material that shades the two differently. The sun's part inside
+    /// a `light` that asks which of them it was called for costs every lamp
+    /// too: the loop over the lamps is where a lit surface holds the most
+    /// registers, and the untaken part's are held there with them.
+    Lamp,
     /// `lighting: fn(direct: vec3, ambient: vec3) -> vec3`: the lit colour from
     /// the summed direct light and the ambient (sky or IBL) term.
     Lighting,
@@ -67,6 +75,7 @@ pub const HOOKS: &[HookSpec] = &[
     HookSpec { hook: Hook::Normal, key: "normal", method: "mat_normal", params: &["n"], signature: "fn(n: vec3) -> vec3", stage: Stage::Pixel },
     HookSpec { hook: Hook::MetalRough, key: "metal_rough", method: "mat_metal_rough", params: &["mr"], signature: "fn(mr: vec2) -> vec2", stage: Stage::Pixel },
     HookSpec { hook: Hook::Light, key: "light", method: "mat_light", params: &["radiance", "l", "n", "v", "brdf"], signature: "fn(radiance: vec3, l: vec3, n: vec3, v: vec3, brdf: vec3) -> vec3", stage: Stage::Pixel },
+    HookSpec { hook: Hook::Lamp, key: "lamp", method: "mat_lamp", params: &["radiance", "l", "n", "v", "brdf"], signature: "fn(radiance: vec3, l: vec3, n: vec3, v: vec3, brdf: vec3) -> vec3", stage: Stage::Pixel },
     HookSpec { hook: Hook::Lighting, key: "lighting", method: "mat_lighting", params: &["direct", "ambient"], signature: "fn(direct: vec3, ambient: vec3) -> vec3", stage: Stage::Pixel },
     HookSpec { hook: Hook::Finish, key: "finish", method: "mat_finish", params: &["c"], signature: "fn(c: vec4) -> vec4", stage: Stage::Pixel },
 ];

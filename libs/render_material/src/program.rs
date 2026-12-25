@@ -218,8 +218,8 @@ pub fn build_program(vm: &mut ScriptVm, req: &ProgramRequest) -> Result<ScriptOb
 /// good material is lowered once, not twice.
 pub fn install_program(vm: &mut ScriptVm, req: &ProgramRequest) -> Result<ScriptObject, MaterialError> {
     req.hooks.validate(vm, req.mask)?;
-    if req.kind == BaseKind::Unlit && (req.hooks.has(Hook::Light) || req.hooks.has(Hook::Lighting)) {
-        return Err(MaterialError::new("an Unlit material has no lighting to hook: use a Pbr base for `light` or `lighting`"));
+    if req.kind == BaseKind::Unlit && [Hook::Light, Hook::Lamp, Hook::Lighting].iter().any(|h| req.hooks.has(*h)) {
+        return Err(MaterialError::new("an Unlit material has no lighting to hook: use a Pbr base for `light`, `lamp` or `lighting`"));
     }
     let obj = vm.heap_mut().new_with_proto_no_vec(req.base.into());
     let installs = req.hooks.iter().map(|(h, f)| (LiveId::from_str(h.spec().method), f, Some(h)))

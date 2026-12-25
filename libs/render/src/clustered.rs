@@ -1067,9 +1067,10 @@ script_mod! {
                     // lane restores the pi the 1/pi BRDF divides out.
                     response=(diffuse+spec)*(ndl*pa.w)
                 }
-                // The material's `light` hook (render-material); the stock
-                // body is radiance * response, this very product.
-                return self.mat_light(color.xyz*(attenuation*cone*self.local_shadow_visibility(index,wp,n,pos.xyz,pos.w)),light,n,view,response)
+                // The material's `lamp` hook (render-material), its `light`
+                // hook without one; the stock body is radiance * response,
+                // this very product.
+                return self.mat_lamp(color.xyz*(attenuation*cone*self.local_shadow_visibility(index,wp,n,pos.xyz,pos.w)),light,n,view,response)
                 }
             }
             return vec3(0.0,0.0,0.0)
@@ -1129,13 +1130,18 @@ script_mod! {
                 let spec=f*(distribution*geometry*norm/max(4.0*pa.x*sndl,0.0001))*sndl
                 response=((vec3(1.0,1.0,1.0)-f)*dalb*ndl+spec)*pa.w
             }
-            return self.mat_light(color.xyz*irr,light,n,view,response)
+            return self.mat_lamp(color.xyz*irr,light,n,view,response)
         }
         // One light's contribution: the material `light` hook's stock body.
         // `radiance` arrives with falloff, cone and shadow applied; `brdf`
         // is the lane's response per unit radiance (N.L included).
         mat_light: fn(radiance: vec3, l: vec3, n: vec3, v: vec3, brdf: vec3) -> vec3 {
             return radiance*brdf
+        }
+        // The `lamp` hook: the lights of this loop alone. A material without
+        // one shades them as it shades the sun.
+        mat_lamp: fn(radiance: vec3, l: vec3, n: vec3, v: vec3, brdf: vec3) -> vec3 {
+            return self.mat_light(radiance, l, n, v, brdf)
         }
         cluster_lights_f0: fn(wp: vec3, normal: vec3, eye: vec3, albedo: vec3, roughness: float, metallic: float, pbr: float, f0: vec3) -> vec3 {
             if self.cluster_on < 0.5 { return vec3(0.0,0.0,0.0) }

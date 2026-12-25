@@ -1819,6 +1819,7 @@ mod tests {
         normal: fn(n: vec3) -> vec3 { return normalize(n + vec3(0.0, 0.1, 0.0)) }
         metal_rough: fn(mr: vec2) -> vec2 { return vec2(mr.x, clamp(mr.y * 0.5, 0.05, 1.0)) }
         light: fn(radiance: vec3, l: vec3, n: vec3, v: vec3, brdf: vec3) -> vec3 { return radiance * step(0.3, dot(n, l)) }
+        lamp: fn(radiance: vec3, l: vec3, n: vec3, v: vec3, brdf: vec3) -> vec3 { return radiance * brdf * 0.5 }
         lighting: fn(direct: vec3, ambient: vec3) -> vec3 { return direct * 0.8 + ambient }
         finish: fn(c: vec4) -> vec4 { return vec4(c.xyz + 0.02 * self.mat_geo_normal() * fract(self.mat_pos().x + self.mat_uv().x), c.w) }
         bounds_pad: 0.05
@@ -1830,7 +1831,7 @@ mod tests {
             let obj = spec(vm, "test://every.splash", EVERY_HOOK);
             let hooks = HookSet::from_spec(vm, obj, HookMask::ALL).unwrap();
             assert_eq!(hooks.bounds_pad, 0.05);
-            for h in [Hook::Vertex, Hook::Surface, Hook::Emission, Hook::Normal, Hook::MetalRough, Hook::Light, Hook::Lighting, Hook::Finish] {
+            for h in [Hook::Vertex, Hook::Surface, Hook::Emission, Hook::Normal, Hook::MetalRough, Hook::Light, Hook::Lamp, Hook::Lighting, Hook::Finish] {
                 assert!(hooks.has(h), "{h:?}");
             }
             let desc = MaterialDesc { ibl: true, blend: Blend::Mask { cutoff: 0.4 }, ..Default::default() };
@@ -1870,6 +1871,32 @@ mod tests {
                 assert_eq!(program.surface_alpha, expected, "{body}");
             }
             assert!(vm.take_errors().is_empty());
+        });
+    }
+
+    /// The lamp loop runs the `lamp` hook and the sun the `light` hook; with
+    /// a `light` hook alone the lamps run it too.
+    #[test]
+    fn the_lamps_have_a_hook_of_their_own() {
+        with_vm(|vm| {
+            const LIGHT: &str = "light: fn(radiance: vec3, l: vec3, n: vec3, v: vec3, brdf: vec3) -> vec3 { return radiance * brdf * 0.25 }";
+            const LAMP: &str = "lamp: fn(radiance: vec3, l: vec3, n: vec3, v: vec3, brdf: vec3) -> vec3 { return radiance * brdf * 0.5 }";
+            for (code, lamp_body) in [(LIGHT.to_string(), "io_mat_light("), (format!("{LIGHT}\n{LAMP}"), "0.5")] {
+                let obj = spec(vm, "test://lamp.splash", &code);
+                let hooks = HookSet::from_spec(vm, obj, HookMask::ALL).unwrap();
+                let m = DrawSceneCustom::build(vm, &MaterialDesc::default(), &hooks, HookMask::ALL, Vec4f::default()).unwrap_or_else(|e| panic!("{e}"));
+                let program = m.program.as_ref().expect("hooked PBR recipe").as_object();
+                let features = m.variant_key(Features { cluster: true, area_lights: true, ..Default::default() });
+                let obj = variants::variant_object(vm, program, features, m.lit()).unwrap_or(program);
+                crate::shaders::check_scene_backends(vm, obj, "a lamp hook");
+                let compiled = crate::shaders::compile_scene_webgl2(vm, obj, "a lamp hook");
+                let body = |name: &str| crate::shaders::lowered_fn_body(compiled.view().glsl_fragment, name).unwrap_or_else(|| panic!("no {name}"));
+                for lamp in ["cluster_light", "cluster_area"] {
+                    assert!(body(lamp).contains("io_mat_lamp(") && !body(lamp).contains("io_mat_light("), "{}", body(lamp));
+                }
+                assert!(body("mat_lamp").contains(lamp_body), "{}", body("mat_lamp"));
+                assert!(body("mat_compose").contains("io_mat_light("), "{}", body("mat_compose"));
+            }
         });
     }
 
