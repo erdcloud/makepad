@@ -151,6 +151,10 @@ pub struct Device {
     pub pools: Arc<Pools>,
     _fallback_charge: Charge,
     pub name: String,
+    /// The driver may compile with more of the machine than it does by itself (macOS 13.3 on):
+    /// nothing is on screen yet, and with an empty shader cache nothing will be until the
+    /// pipelines of an app's first frame are made. [`Device::started`] ends it.
+    starting: bool,
     /// The GPU shares memory with the CPU (Apple silicon).
     pub unified_memory: bool,
     /// highest command buffer sequence number that COMPLETED; the one queue executes buffers in
@@ -201,6 +205,14 @@ impl Device {
             return None;
         }
         let name = nsstring_to_string(unsafe { msg_send![device, name] });
+        let starting = unsafe {
+            let available: bool = msg_send![device, respondsToSelector: sel!(setShouldMaximizeConcurrentCompilation:)];
+            let already: bool = available && msg_send![device, shouldMaximizeConcurrentCompilation];
+            if available && !already {
+                let _: () = msg_send![device, setShouldMaximizeConcurrentCompilation: YES];
+            }
+            available && !already
+        };
         let unified_memory: bool = unsafe {
             let available: bool = msg_send![device, respondsToSelector: sel!(hasUnifiedMemory)];
             available && msg_send![device, hasUnifiedMemory]
@@ -277,6 +289,7 @@ impl Device {
             pools,
             _fallback_charge,
             name,
+            starting,
             unified_memory,
             completed,
             waiters: Default::default(),
@@ -323,6 +336,14 @@ impl Device {
             self.clock = Some(PassClock::new(self.device, self.pools.clone()));
         }
         self.clock.clone().flatten()
+    }
+
+    /// A window has its first frame: what compiles from here on compiles next to frames, and
+    /// leaves them the CPU.
+    pub fn started(&mut self) {
+        if std::mem::take(&mut self.starting) {
+            let _: () = unsafe { msg_send![self.device, setShouldMaximizeConcurrentCompilation: NO] };
+        }
     }
 
     // ---- threads
@@ -626,6 +647,7 @@ fn answer_waiters(waiters: &Mutex<Vec<(u64, crate::completion::CompletionReply)>
 
 impl Drop for Device {
     fn drop(&mut self) {
+        self.started();
         self.watchdog_stop.store(true, Ordering::Release);
         self.stop_workers();
         if let Some(t) = self.watchdog_thread.take() {

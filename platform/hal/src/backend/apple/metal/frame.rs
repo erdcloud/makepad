@@ -1537,6 +1537,9 @@ impl Metal {
             // must not hold its present.
             self.commit_batch();
         }
+        if window_encoded && !pick && !hosted {
+            self.dev.started();
+        }
         Some(exec::SubmittedFrame { deps, window: window_encoded && !pick && !hosted })
     }
 
