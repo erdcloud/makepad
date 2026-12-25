@@ -953,6 +953,13 @@ impl FrameBuilder {
         }
     }
 
+    /// Whether a caller asked for pipeline `pipe` in a pass's layout and the HAL has not answered
+    /// that yet, ready base or not.
+    fn pipeline_asked_in(&self, pipe: usize) -> bool {
+        let p = &self.pipes[pipe];
+        !p.failed && p.layouts.borrow().iter().any(|e| !e.ready && !self.layout_failures.contains_key(&(p.id, e.layout)))
+    }
+
     /// Whether the HAL said the pipeline is ready (a draw built for it before is skipped by the HAL).
     pub(crate) fn pipeline_is_ready(&self, pipe: usize) -> bool {
         self.pipes.get(pipe).is_some_and(|p| p.ready)
@@ -2450,12 +2457,15 @@ impl Cx {
 
     /// The pipelines a frame that waits (a window's first, a host-driven one) waits for: those
     /// its live draw lists draw, and those a caller with a fallback asked for, while the HAL
-    /// still compiles them. A pipeline nothing draws (a hidden panel's, a renderer lane without
-    /// geometry) compiles on behind them without holding the frame. Each is wanted: it goes
-    /// ahead in the HAL's compile queue.
+    /// still compiles them, the state for the pass they were asked for in as well as the
+    /// pipeline's own (a caller leaves its draw out until both are there). A pipeline nothing
+    /// draws (a hidden panel's, a renderer lane without geometry) compiles on behind them
+    /// without holding the frame. Each is wanted: it goes ahead in the HAL's compile queue.
     pub(crate) fn fb_frame_pipelines_pending(&mut self, fb: &mut FrameBuilder) -> usize {
         fb.want_probed();
-        if fb.pipelines_pending() == 0 { return 0; }
+        if fb.pipelines_pending() == 0 {
+            return (0..fb.pipes.len()).filter(|&pipe| fb.pipeline_asked_in(pipe)).count();
+        }
         let mut drawn = vec![false; fb.pipes.len()];
         for list in self.draw_lists.iter_live() {
             for index in 0..list.draw_items.len() {
@@ -2466,7 +2476,7 @@ impl Cx {
         let mut pending = 0;
         for (pipe, drawn) in drawn.into_iter().enumerate() {
             let p = &fb.pipes[pipe];
-            if (drawn || p.probed.get()) && !p.ready && !p.failed {
+            if (drawn || p.probed.get()) && !p.ready && !p.failed || fb.pipeline_asked_in(pipe) {
                 pending += 1;
                 fb.want(pipe);
             }
@@ -3956,10 +3966,17 @@ use mod.shader
         assert!(cx.hal.frames.take_answer(), "the base answer wakes the caller again");
         assert!(cx.draw_shader_ready_in(probed, pass_id), "both answers allow the draw");
 
+        let pending = |cx: &mut Cx| {
+            let mut fb = std::mem::take(&mut cx.hal.frames);
+            let pending = cx.fb_frame_pipelines_pending(&mut fb);
+            cx.hal.frames = fb;
+            pending
+        };
+        assert_eq!(pending(&mut cx), 0, "a first frame waits for neither");
         let window = crate::window::WindowId(2, 1);
         cx.passes[pass_id].parent = CxDrawPassParent::Window(window);
         assert!(!cx.draw_shader_ready_in(probed, pass_id), "a ready offscreen layout cannot answer for a window");
-        cx.hal.frames.want_probed();
+        assert_eq!(pending(&mut cx), 1, "a first frame waits for the pass's own state too: its caller leaves the draw out");
         let writer = &cx.hal.frames.w;
         let [cmd] = writer.cmds() else { panic!("expected one request for the window") };
         let Some(HalCmd::PipelineWantedIn { layout, window, colors, .. }) = cmd.decode(writer.arena()) else { panic!("expected PipelineWantedIn") };
@@ -3967,6 +3984,7 @@ use mod.shader
         assert_eq!(colors, [format::WINDOW_TARGET, PipelineLayout::ABSENT, PipelineLayout::ABSENT, PipelineLayout::ABSENT]);
         cx.hal_intake(0, HalEvent::PipelineLayoutReady { pipeline, layout });
         assert!(cx.draw_shader_ready_in(probed, pass_id), "the window's own layout answered");
+        assert_eq!(pending(&mut cx), 0);
         cx.passes[pass_id].parent = CxDrawPassParent::Window(crate::window::WindowId(2, 2));
         let diagnostic = "Metal rejected the fragment output for this attachment";
         cx.hal_intake(0, HalEvent::PipelineLayoutFailed {
@@ -3985,6 +4003,7 @@ use mod.shader
             pipeline, layout: rejected_layout, log: diagnostic.as_bytes(),
         });
         assert!(cx.hal.frames.take_answer(), "a failure wakes the host waiting on this pass");
+        assert_eq!(pending(&mut cx), 0, "nothing waits for a state the driver refused");
         cx.hal_intake(0, HalEvent::PipelineReady { pipeline });
         cx.hal_intake(0, HalEvent::PipelineLayoutReady { pipeline, layout: rejected_layout });
         assert_eq!(cx.draw_shader_failure_in(probed, pass_id), Some(diagnostic));
