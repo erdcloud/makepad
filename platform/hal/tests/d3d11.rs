@@ -504,9 +504,12 @@ fn device_reset_keeps_ids_and_renders_again() {
     rendered(&hal, sid, WINDOW, target::WINDOW, [32, 32], 4);
     w.clear();
     w.texture_readback(TEX, 2, [0, 0, 32, 32]);
-    w.snapshot(WINDOW, 3);
     hal.submit(&w.buf());
     assert_eq!(pixels(&hal, sid, 2), before);
+    // one at a time: `until` drops what came in the same pump behind the event it waits for
+    w.clear();
+    w.snapshot(WINDOW, 3);
+    hal.submit(&w.buf());
     let window = pixels(&hal, sid, 3);
     assert_eq!(&window[(27 * 32 + 16) * 4..][..4], &[255; 4]);
     assert_eq!(ledger(&hal, sid), rows);
