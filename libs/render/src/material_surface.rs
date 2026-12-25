@@ -748,16 +748,19 @@ impl Preparing {
 }
 impl Drop for Preparing {
     fn drop(&mut self) {
-        // A preparation that begins while this one releases loses only the memo's dedupe.
         if PREPARING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 { release_remapped_ktx2(); }
     }
 }
 
 /// Drop the images [`remapped_ktx2`] kept (no preparation is in progress; the
-/// GPU copies are shared by content in the renderer's texture cache).
+/// GPU copies are shared by content in the renderer's texture cache). Asked
+/// again under the memo's lock: a preparation that began since the last one
+/// ended may have put its images here already, and a host that names an image
+/// by a short key it stored ([`prepared_once`] under its own [`Preparing`])
+/// has nothing else to find it by.
 fn release_remapped_ktx2() {
     let mut kept = REMAPPED.lock().unwrap_or_else(|e| e.into_inner());
-    if !kept.is_empty() { kept.clear(); }
+    if PREPARING.load(std::sync::atomic::Ordering::Acquire) == 0 && !kept.is_empty() { kept.clear(); }
 }
 
 /// `[(count, ms)]` per [`TextureWork`] stage.
@@ -1928,6 +1931,28 @@ mod tests{
         drop(encode);
         assert_eq!(held(allocation), Some(20), "the encode's registration went with it");
         drop(scope);
+    }
+    /// While a scope lasts, what it put into the memo stays there, however many other
+    /// preparations begin and end beside it (one ending must not take what one just begun has
+    /// stored).
+    #[test]
+    fn the_memo_outlasts_the_preparations_beside_its_scope() {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let lost = std::thread::scope(|threads| {
+            for _ in 0..4 {
+                threads.spawn(|| while !stop.load(std::sync::atomic::Ordering::Relaxed) { drop(Preparing::begin()); });
+            }
+            let lost = (0..20_000u64).filter(|i| {
+                let _scope = Preparing::begin();
+                let key = (0x10ad_4e1d_c4a2_0000 + i, 1, 7);
+                prepared_once(key, || Ok(PreparedTexture { width: 1, height: 1, data: vec![1u32].into(), max_level: 0, hash: 0x10ad, stored: None, compressed: None })).unwrap();
+                std::hint::spin_loop();
+                memoized_texture((key, 0)).is_none()
+            }).count();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            lost
+        });
+        assert_eq!(lost, 0, "names lost while their scope lasted");
     }
     #[test]
     fn splat_preparation_keeps_roughness_alpha_and_quantiles() {

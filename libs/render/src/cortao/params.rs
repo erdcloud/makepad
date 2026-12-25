@@ -84,6 +84,18 @@ pub struct CortaoConfig {
     /// depth twice this far away on each axis, so the relief tilts neither the plane nor the
     /// taps. 0 (the default): the surface's own normal, every tap above the plane.
     pub min_occluder: f32,
+    /// Not in CORTAO: for a host that keeps no history ([`super::CortaoInput::history`]), which
+    /// would hide the grain. What is random per pixel (the taps' turn and reach, the slices,
+    /// the normals' dither) takes 25 even steps that repeat every five pixels each way instead
+    /// of a hash, and a second filter averages over just those 25, as wide as the disc's reach
+    /// asks: on a plane nothing of the pattern is left, where a hash leaves clumps of every
+    /// size that stand on the glass while the view turns. A third, small one ends on edges.
+    /// Without effect while a frame asks for history. False (the default): the reference.
+    pub still: bool,
+    /// Not in CORTAO, with `still` alone: how much of its shade a face keeps that shows in a
+    /// pixel or two only (a stalk, the ground between blades of grass), where there is
+    /// nothing to smooth it with and it would flicker. 1 (the default): all of it.
+    pub thin_share: f32,
     /// maxScreenspaceRadiusHeightRatio: largest disc radius / image height (0.2).
     pub max_screen_radius: f32,
     /// mipBias: sampling mip offset; lower values read finer levels (-4.0).
@@ -107,6 +119,8 @@ impl Default for CortaoConfig {
             resolution: CortaoResolution::Auto,
             radius: 0.6,
             min_occluder: 0.0,
+            still: false,
+            thin_share: 1.0,
             max_screen_radius: 0.2,
             mip_bias: -4.0,
             max_slope_compensation: 4.0,
