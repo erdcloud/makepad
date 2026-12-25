@@ -3525,13 +3525,10 @@ impl GpuLightmapBaker {
                 }
                 draws_n += 1;
                 if m.material.is_some() {
-                    let stock = if scissored || crate::shadow_csm::cascade_contains_xy(casc, m.min, m.max) {
-                        &mut *di
-                    } else {
-                        &mut *d
-                    };
+                    let confined = scissored || crate::shadow_csm::cascade_contains_xy(casc, m.min, m.max);
+                    let stock = if confined { &mut *di } else { &mut *d };
                     if let SunCasterDraw::Fallback(shader) = draw_sun_caster(cx, stock, material_shadow,
-                        &mut create_material_shadow, m.material.as_ref(), m.geometry, m.transform, None, false)
+                        &mut create_material_shadow, m.material.as_ref(), m.geometry, m.transform, None, confined)
                     {
                         static_material_pending = static_material_pending || !cx.cx.draw_shader_failed(shader);
                     }
