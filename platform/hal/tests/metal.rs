@@ -62,6 +62,74 @@ fn uploads_from_freed_temporaries_land_the_bytes_of_the_call() {
     assert!(hal.close(sid));
 }
 
+/// Every CPU write of a mesh's buffers reaches the GPU: the whole buffer, a part of it in place, and
+/// a part while an earlier command still reads the buffer (that command keeps the bytes it was
+/// given). A GPU with its own memory reads its own copy of them, so a write it is not told of would
+/// leave old vertices on the screen. The readbacks are blits: they read what a draw reads.
+#[test]
+fn every_write_of_a_mesh_buffer_reaches_the_gpu() {
+    const LEN: usize = 256 * 1024;
+    let hal = Hal::new();
+    let info = hal.open(&OpenReq { backend: backend_id::METAL, flags: open_flags::OFFSCREEN_WINDOWS, ..Default::default() });
+    assert_eq!(info.backend, backend_id::METAL, "Metal HAL initialization failed");
+    let sid = info.session;
+    let mut store = EventStore::new(sid, 64, 1 << 16);
+    let mesh = [(Id::new(9, 1), buffer_kind::VERTEX), (Id::new(10, 1), buffer_kind::INDEX)];
+    let ranges = mesh.map(|(id, _)| BufferReadRange { id, offset: 0, len: LEN as u64 });
+    // the answers of these requests, in their order (they may come in one pump)
+    let read = |hal: &Hal, store: &mut EventStore, reqs: &[u32]| {
+        let mut got: Vec<Vec<Vec<u8>>> = vec![Vec::new(); reqs.len()];
+        pump_until(hal, store, |e| {
+            if let HalEvent::BufferLeases { req, status, records } = e {
+                use makepad_hal::{buffers::Wire, lease::{Held, Record}};
+                assert_eq!(status, readback::OK);
+                let at = reqs.iter().position(|r| *r == req).expect("a request of this read");
+                // SAFETY: this process pumped the event and takes each lease once.
+                got[at] = records.chunks_exact(Record::SIZE).map(|r| unsafe { Held::from_payload(r) }.unwrap().to_vec()).collect();
+            }
+            got.iter().all(|g| g.len() == mesh.len())
+        });
+        got
+    };
+    let mut want: Vec<u8> = (0..LEN as u32).map(|i| (i * 7 + 3) as u8).collect();
+    let mut w = CmdWriter::new(sid);
+    for (id, kind) in mesh {
+        w.buffer_create(id, kind, LEN as u64, Attr::default());
+        w.buffer_update(id, 0, &want);
+    }
+    w.read_buffers(1, &ranges);
+    hal.submit(&w.buf());
+    assert!(read(&hal, &mut store, &[1])[0].iter().all(|got| *got == want), "the whole buffer");
+
+    // nothing reads the buffers now: two parts, one at an odd offset, go in place
+    for (at, len) in [(4099, 33), (200_000, 5_000)] {
+        want[at..at + len].fill(0xa5);
+    }
+    w.clear();
+    for (id, _) in mesh {
+        w.buffer_update_parts(id, &[(4099, &want[4099..4132]), (200_000, &want[200_000..205_000])]);
+    }
+    w.read_buffers(2, &ranges);
+    hal.submit(&w.buf());
+    assert!(read(&hal, &mut store, &[2])[0].iter().all(|got| *got == want), "parts written in place");
+
+    // the first read is still to run when the part is written
+    let before = want.clone();
+    want[70_000..71_000].fill(0x5a);
+    w.clear();
+    w.read_buffers(3, &ranges);
+    for (id, _) in mesh {
+        w.buffer_update(id, 70_000, &want[70_000..71_000]);
+    }
+    w.read_buffers(4, &ranges);
+    hal.submit(&w.buf());
+    let got = read(&hal, &mut store, &[3, 4]);
+    assert!(got[0].iter().all(|got| *got == before), "a read asked for before the write");
+    assert!(got[1].iter().all(|got| *got == want), "a part written while the buffer was read, and the rest of it");
+    assert_eq!(hal.with_world(|w| w.session(sid).unwrap().stats.bad_args), 0);
+    assert!(hal.close(sid));
+}
+
 /// A full-target quad (instance: rect) whose fragment writes `color`: the shader's own colour.
 fn solid_msl(color: &str) -> String {
     format!(

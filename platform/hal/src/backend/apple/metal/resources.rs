@@ -278,8 +278,8 @@ pub fn allocated_size(object: ObjcId) -> u64 {
 
 // ------------------------------------------------------------------ buffers
 
-/// A shared-storage buffer. APPEND updates write unused ranges directly. Other CPU updates
-/// copy on write while an earlier command buffer may still read the buffer.
+/// A buffer the CPU writes through `contents`. APPEND updates write unused ranges directly. Other
+/// CPU updates copy on write while an earlier command buffer may still read the buffer.
 pub struct Buf {
     pub gen: u32,
     pub buffer: RcObjcId,
@@ -288,25 +288,45 @@ pub struct Buf {
     /// the newest command buffer that bound it
     pub last_bound: u64,
     pub evictable: bool,
+    /// managed storage: the GPU reads a copy in its own memory, and every CPU write has to be told ([`Buf::wrote`])
+    managed: bool,
 }
 
-// SAFETY: a shared Metal buffer's memory is usable from any thread
+// SAFETY: the memory `contents` points at is usable from any thread
 unsafe impl Send for Buf {}
 
 impl Buf {
-    pub fn new(device: ObjcId, gen: u32, size: u64) -> Option<Buf> {
+    pub fn new(device: ObjcId, gen: u32, size: u64, managed: bool) -> Option<Buf> {
         let alloc = size.max(16).checked_add(3)? / 4 * 4;
-        let buffer = RcObjcId::from_owned(NonNull::new(unsafe { msg_send![device, newBufferWithLength: alloc options: MTLResourceOptions::StorageModeShared] })?);
+        let storage = if managed { MTLResourceOptions::StorageModeManaged } else { MTLResourceOptions::StorageModeShared };
+        let buffer = RcObjcId::from_owned(NonNull::new(unsafe { msg_send![device, newBufferWithLength: alloc options: storage] })?);
         let contents: *mut u8 = unsafe { msg_send![buffer.as_id(), contents] };
         if contents.is_null() {
             return None;
         }
-        Some(Buf { gen, buffer, contents, size, last_bound: 0, evictable: false })
+        Some(Buf { gen, buffer, contents, size, last_bound: 0, evictable: false, managed })
     }
 
     pub fn allocated(&self) -> u64 {
         allocated_size(self.buffer.as_id())
     }
+
+    /// The CPU wrote these bytes: the GPU's copy of a managed buffer takes them over before the
+    /// next command buffer that reads it runs.
+    fn wrote(&self, off: u64, len: u64) {
+        if self.managed && len != 0 {
+            let _: () = unsafe { msg_send![self.buffer.as_id(), didModifyRange: NSRange { location: off, length: len }] };
+        }
+    }
+}
+
+/// Whether the GPU gets a copy of a buffer of this kind in its own memory. A GPU with separate
+/// memory reads shared storage over the bus, again for every draw and every shadow map, and a
+/// mesh is written once and drawn for many frames. The rest stays shared: instance slabs
+/// and uniforms are read by about the frame that writes them, and storage buffers are written by
+/// the GPU.
+pub fn kept_by_gpu(kind: u16, unified_memory: bool) -> bool {
+    cfg!(target_os = "macos") && !unified_memory && kind & buffer_kind::APPEND == 0 && matches!(kind & buffer_kind::KIND_MASK, buffer_kind::VERTEX | buffer_kind::INDEX)
 }
 
 /// Whether the buffer may be written in place: no command buffer that bound it is still pending.
@@ -320,15 +340,17 @@ pub fn fill(b: &mut Buf, off: u64, data: &[u8]) -> Result<(), String> {
     }
     // SAFETY: the checked range is inside this allocation.
     unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), b.contents.add(off as usize), data.len()) };
+    b.wrote(off, data.len() as u64);
     Ok(())
 }
 
 /// A fresh buffer holding the old one's bytes, for a write that cannot go in place.
 pub fn copy_on_write(device: ObjcId, old: &Buf, covers_all: bool) -> Option<Buf> {
-    let mut new = Buf::new(device, old.gen, old.size)?;
+    let mut new = Buf::new(device, old.gen, old.size, old.managed)?;
     if !covers_all {
         // SAFETY: both allocations are at least `size` bytes
         unsafe { std::ptr::copy_nonoverlapping(old.contents, new.contents, old.size as usize) };
+        new.wrote(0, old.size);
     }
     new.evictable = old.evictable;
     Some(new)

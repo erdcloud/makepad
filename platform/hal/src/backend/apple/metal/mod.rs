@@ -789,7 +789,7 @@ impl Gpu for Metal {
     }
 
     fn buffer_create(&mut self, s: &mut Session, id: Id, b: &mut BufferObj) -> Result<(), String> {
-        let buf = Buf::new(self.dev.device, id.gen, b.size).ok_or_else(|| format!("a {} byte buffer could not be allocated", b.size))?;
+        let buf = Buf::new(self.dev.device, id.gen, b.size, kept_by_gpu(b.kind, self.dev.unified_memory)).ok_or_else(|| format!("a {} byte buffer could not be allocated", b.size))?;
         b.bytes = buf.allocated();
         if let Some(old) = self.buf.insert(s.id, id.index, buf) {
             self.dev.retire(Box::new(old));
