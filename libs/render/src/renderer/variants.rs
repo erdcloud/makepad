@@ -97,6 +97,11 @@ pub(crate) struct Features {
     pub local_shadows: bool,
     /// Extra surface/specular outputs, installed only on opaque lit variants.
     pub reflections: bool,
+    /// The host's element table (`elem_map` + `elem_ctl`) is bound: the models
+    /// carry painted elements (`paint_mix`, `paint_header`, `paint_metal`).
+    pub paint: bool,
+    /// The host keeps a clip plane or a box (`host_cut`, `host_cut_at`).
+    pub host_cut: bool,
 }
 
 impl Features {
@@ -158,6 +163,14 @@ script_mod! {
         // lamp pool does not fill the sun's shadow (their cluster_on branch).
         dl_sum: fn(wp: vec3, n: vec3) -> vec3 { return vec3(0.0, 0.0, 0.0) }
         sun_filled: fn(sun_vis: float, local: vec3) -> float { return sun_vis }
+        // No element table bound (`elem_ctl.w` 0): what the stock functions return then.
+        paint_header: fn() -> f32 { return 0.0 - 1.0 }
+        paint_mix: fn(albedo: vec3) -> vec4 { return vec4(albedo, 0.0) }
+        paint_floor: fn(albedo: vec3, share: f32) -> vec3 { return vec3(0.0, 0.0, 0.0) }
+        paint_metal: fn(hdr: f32, metal: f32) -> f32 { return metal }
+        // No clip plane and no box: nothing is cut.
+        host_cut_at: fn(wp: vec3, element: float) {}
+        host_cut: fn() {}
     }
 }
 
@@ -198,7 +211,7 @@ impl Renderer {
         let (gi, gi_debug) = self.gi.shader_features();
         let settled = crate::gpu_lightmap::dynamic_shadow_tiers(self.gpu_baker.mode()).static_csm;
         let csm = settled || self.gpu_baker.csm_binding().is_some_and(|(frame, _, _)| frame.on);
-        Features { clip: true, gi, gi_screen: false, gi_debug, csm, settled, csm_debug: csm && self.shadow_debug, cluster: self.clustered.active(self.clustered_enabled), local_shadows: self.clustered.shadows_active(self.clustered_enabled), reflections: self.ssr.active() }
+        Features { clip: true, gi, gi_screen: false, gi_debug, csm, settled, csm_debug: csm && self.shadow_debug, cluster: self.clustered.active(self.clustered_enabled), local_shadows: self.clustered.shadows_active(self.clustered_enabled), reflections: self.ssr.active(), paint: self.paint_bound(), host_cut: self.host_cut_bound() }
     }
 
     /// A traced caster selects its Outside shader before the cascades, light grid
@@ -211,8 +224,19 @@ impl Renderer {
             // Keep realtime sampling available across Off and night. Both bind csm_p.x = 0.
             csm: true, settled: crate::gpu_lightmap::dynamic_shadow_tiers(self.gpu_baker.mode()).static_csm,
             csm_debug: self.shadow_debug, cluster: self.clustered_enabled, local_shadows: self.clustered_enabled,
-            reflections: self.ssr.active(),
+            reflections: self.ssr.active(), paint: self.paint_bound(), host_cut: self.host_cut_bound(),
         }
+    }
+
+    /// Whether the host binds an element table the models read (`elem_ctl.w`
+    /// on): the paint functions stay in the shader only then.
+    pub(super) fn paint_bound(&self) -> bool {
+        self.element_lookup.as_ref().is_some_and(|(_, ctl)| ctl[3] > 0.5)
+    }
+
+    /// Whether the host keeps a clip plane or a box for the model lanes.
+    pub(super) fn host_cut_bound(&self) -> bool {
+        self.clip_plane.is_some() || self.host_box.is_some()
     }
 
     /// The feature sets a world's frames draw a lane with, most likely
@@ -431,7 +455,7 @@ pub(crate) fn scene_variant(vm: &mut ScriptVm, base: ScriptObject, features: Fea
     // The cascade debug view also samples visibility on unlit lanes.
     let sample_csm = features.csm && (lit || features.csm_debug);
     // (when to replace, the method, its replacement)
-    let replace: [(bool, LiveId, LiveId); 18] = [
+    let replace: [(bool, LiveId, LiveId); 24] = [
         (!features.clip, id!(clip), id!(clip)),
         (!features.gi || !lit, id!(gi_ambient), id!(gi_ambient)),
         (!features.gi || !lit, id!(gi_ambient_at), id!(gi_ambient_at)),
@@ -451,6 +475,12 @@ pub(crate) fn scene_variant(vm: &mut ScriptVm, base: ScriptObject, features: Fea
         (features.cluster, id!(sun_filled), id!(sun_filled)),
         // The program's own unlit shading (shaders/pbr.rs).
         (!lit, id!(shade), id!(shade_unlit)),
+        (!features.paint, id!(paint_header), id!(paint_header)),
+        (!features.paint, id!(paint_mix), id!(paint_mix)),
+        (!features.paint, id!(paint_floor), id!(paint_floor)),
+        (!features.paint, id!(paint_metal), id!(paint_metal)),
+        (!features.host_cut, id!(host_cut_at), id!(host_cut_at)),
+        (!features.host_cut, id!(host_cut), id!(host_cut)),
     ];
     let mut replaced = false;
     for (apply, method, stub) in replace {
@@ -626,6 +656,27 @@ pub(crate) mod tests {
     use makepad_draw::makepad_platform::makepad_script::script_eval;
 
     #[test]
+    fn paint_and_host_cut_leave_the_shader_when_the_host_binds_neither() {
+        let mut cx = shader_cx();
+        cx.with_vm(|vm| {
+            for lane in [ModelLane::Pbr, ModelLane::Diffuse] {
+                let base = vm.heap().type_default_for_id(lane.type_id()).unwrap();
+                for (paint, host_cut) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let features = Features { paint, host_cut, ..Default::default() };
+                    let obj = variant_object(vm, base, features, true).unwrap_or(base);
+                    let compiled = crate::shaders::compile_scene_webgl2(vm, obj, "paint and host cut");
+                    let fragment = compiled.view().glsl_fragment;
+                    // The table's reads are `paint_texel` fetches and the box test is `uni_host_box0`.
+                    let cut = crate::shaders::lowered_fn_body(fragment, "host_cut_at").unwrap_or_default();
+                    assert_eq!(cut.contains("uni_host_box0"), host_cut, "{features:?}");
+                    let mix = crate::shaders::lowered_fn_body(fragment, "paint_header").unwrap_or_default();
+                    assert_eq!(mix.contains("elem_ctl"), paint, "{features:?}");
+                }
+            }
+        });
+    }
+
+    #[test]
     fn pbr_extra_outputs_exist_only_in_the_reflections_variant() {
         let mut cx = shader_cx();
         let stock = cx.with_vm(|vm| {
@@ -736,7 +787,7 @@ pub(crate) mod tests {
             for (clip, reflections) in [(false, false), (false, true), (true, true)] {
                 let features = Features {
                     clip, gi: true, gi_screen: false, gi_debug: true, csm: true, settled: false,
-                    csm_debug: true, cluster: true, local_shadows: true, reflections,
+                    csm_debug: true, cluster: true, local_shadows: true, reflections, paint: true, host_cut: true,
                 };
                 let label = format!("outside sphere {features:?}");
                 let obj = textured.scene_object(vm, features, false).expect("textured sphere variant");
@@ -1887,7 +1938,7 @@ pub(crate) mod tests {
                 Features { clip: true, ..lit_world },
                 Features { settled: false, ..lit_world },
                 Features { gi_screen: false, ..lit_world },
-                Features { gi: true, gi_screen: true, gi_debug: true, csm: true, settled: false, csm_debug: true, cluster: true, local_shadows: true, clip: false, reflections: false },
+                Features { gi: true, gi_screen: true, gi_debug: true, csm: true, settled: false, csm_debug: true, cluster: true, local_shadows: true, clip: false, reflections: false, paint: true, host_cut: true },
             ] {
                 for (lane, _) in STAGED_LANES {
                     if features.reflections && !matches!(lane, ModelLane::Pbr | ModelLane::Splat) { continue }
