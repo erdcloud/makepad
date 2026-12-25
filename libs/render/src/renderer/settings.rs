@@ -369,6 +369,13 @@ impl Renderer {
         self.gpu_baker.set_csm_far_reach(metres);
     }
 
+    /// The way up where the view stands and the lowest sun that still casts shadows, for a host
+    /// whose ground is a ball or whose key fades by its colour; see
+    /// [`crate::gpu_lightmap::GpuLightmapBaker::set_csm_horizon`].
+    pub fn set_csm_horizon(&mut self, up: Vec3f, lowest_sun: f32) {
+        self.gpu_baker.set_csm_horizon(up, lowest_sun);
+    }
+
     /// Spend what `tier` allows (quality_tier.rs): impostor distances,
     /// grass reach and density, the sun cascades. Screen-space occlusion and
     /// the render scale are the host's passes: it reads them from the same
