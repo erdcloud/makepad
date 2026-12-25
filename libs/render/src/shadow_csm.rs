@@ -691,6 +691,12 @@ pub fn cascade_contains_xy(c: &CsmCascade, min: Vec3f, max: Vec3f) -> bool {
 /// finer tile's depth window into a coarser one that no longer drew it, and
 /// the tail ended in a straight cut across the ground.)
 pub fn cascade_holds_shadow(c: &CsmCascade, min: Vec3f, max: Vec3f, drop: f32) -> bool {
+    cascade_holds_shadow_along(c, min, max, drop, v3(0.0, 1.0, 0.0))
+}
+
+/// [`cascade_holds_shadow`] over ground that lies across `up` (unit length): the box's height
+/// and the sun's elevation are taken along it.
+pub fn cascade_holds_shadow_along(c: &CsmCascade, min: Vec3f, max: Vec3f, drop: f32, up: Vec3f) -> bool {
     let center = (min + max) * 0.5;
     let half = (max - min) * 0.5;
     let span = |r: Vec4f| {
@@ -703,8 +709,9 @@ pub fn cascade_holds_shadow(c: &CsmCascade, min: Vec3f, max: Vec3f, drop: f32) -
     let (y0, y1) = span(c.ry);
     let (z0, z1) = span(c.rz);
     let dir = v3(c.rz.x, c.rz.y, c.rz.z);
-    let sin_elev = (dir.y.abs() / dir.length().max(1e-6)).max(1e-3);
-    let reach = (max.y - min.y + drop) / sin_elev;
+    let sin_elev = (dir.dot(up).abs() / dir.length().max(1e-6)).max(1e-3);
+    let height = 2.0 * (half.x * up.x.abs() + half.y * up.y.abs() + half.z * up.z.abs());
+    let reach = (height + drop) / sin_elev;
     x0 >= -CORE && x1 <= CORE && y0 >= -CORE && y1 <= CORE && z0 >= 0.0 && z1 + reach * c.z_per_world <= 1.0
 }
 
@@ -1316,5 +1323,32 @@ mod tests {
             }
         }
         assert!(held > 0, "some casters are held");
+    }
+
+    /// The same scene lying on its side (a ball's ground seen away from its pole), told which way
+    /// is up: every caster is held as in the upright one. By the world's +Y some would not be.
+    #[test]
+    fn a_shadow_is_followed_along_the_way_up_it_is_told() {
+        let view = test_view();
+        let low = v3(-0.939, 0.065, -0.337).normalize();
+        let frame = fit_cascades(Some(&view), view.cam, low, v3(-600.0, 0.0, -600.0), v3(600.0, 20.0, 600.0), 80.0, 2048.0);
+        let turned = |p: Vec3f| v3(p.y, p.z, p.x);
+        let row = |r: Vec4f| Vec4f { x: r.y, y: r.z, z: r.x, w: r.w };
+        let (mut held, mut other) = (0, 0);
+        for c in frame.cascades.iter().take(CSM_CASCADES - 1) {
+            let side = CsmCascade { rx: row(c.rx), ry: row(c.ry), rz: row(c.rz), ..*c };
+            for i in 0..60 {
+                for j in 0..60 {
+                    let at = view.cam + v3(i as f32 * 4.0 - 120.0, 1.3, j as f32 * 4.0 - 60.0);
+                    let half = v3(0.3, 3.0, 0.3);
+                    let (lo, hi) = (turned(at - half), turned(at + half));
+                    let upright = cascade_holds_shadow(c, at - half, at + half, 2.0);
+                    assert_eq!(cascade_holds_shadow_along(&side, lo, hi, 2.0, turned(v3(0.0, 1.0, 0.0))), upright);
+                    held += upright as usize;
+                    other += (cascade_holds_shadow(&side, lo, hi, 2.0) != upright) as usize;
+                }
+            }
+        }
+        assert!(held > 0 && other > 0, "held {held}, otherwise by +Y {other}");
     }
 }

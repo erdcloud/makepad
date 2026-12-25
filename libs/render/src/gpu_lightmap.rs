@@ -82,7 +82,8 @@ use makepad_draw::*;
 /// Mirrors lightmap.rs's private constants — the GPU passes must agree with
 /// the CPU conventions the material shaders were tuned against.
 const RAY_OFFSET: f32 = 0.02;
-/// Lowest sun (dir.y) the cascades still render for: the sun disc keeps
+/// Lowest sun (dir.y) the cascades still render for, unless the host says
+/// otherwise ([`GpuLightmapBaker::set_csm_horizon`]): the sun disc keeps
 /// throwing gold light until it is fully below the horizon (sun.rs fades
 /// it over -2..0.5 degrees), so its shadows must last as long as it does.
 const CSM_MIN_SUN_Y: f32 = 0.005;
@@ -908,6 +909,8 @@ pub struct GpuLightmapBaker {
     csm_last: Option<CsmFrame>,
     /// Whether the sun can serve a binding. The first world draw sets the actual elevation.
     csm_sun_up: bool,
+    /// The way up and the lowest sun along it ([`GpuLightmapBaker::set_csm_horizon`]).
+    csm_horizon: (Vec3f, f32),
     /// World-space snap distance, derived when the device budget changes.
     settled_cell: f32,
     /// Inputs of the settled rings in `csm_tiles`. A caster invalidation also
@@ -1049,6 +1052,7 @@ impl Default for GpuLightmapBaker {
             bake_us: 0,
             csm_last: None,
             csm_sun_up: true,
+            csm_horizon: (v3(0.0, 1.0, 0.0), CSM_MIN_SUN_Y),
             settled_cell: crate::shadow_csm::settled_cell(config.far_range, csm_policy.tile_resolution(GpuLightmapMode::OnChange) as f32),
             settled_fit: None,
             csm_seed: 0.0,
@@ -1683,6 +1687,17 @@ impl GpuLightmapBaker {
         if metres != self.csm_far_reach { self.csm_far_reach = metres; self.csm_last = None; self.csm_drawn = None; }
     }
 
+    /// The way up where the view stands (the world's +Y by default) and the lowest sun, as the
+    /// sine of its elevation there, that still casts shadows (just over the horizon by default;
+    /// -1: every sun). A caster's shadow is followed along that way up. A host whose ground is a
+    /// ball gives the direction from the ball's middle to the eye, each frame; one whose key
+    /// fades by its colour lets it cast until it is out.
+    pub fn set_csm_horizon(&mut self, up: Vec3f, lowest_sun: f32) {
+        let len = up.length();
+        let up = if len.is_finite() && len > 1.0e-6 { up * (1.0 / len) } else { v3(0.0, 1.0, 0.0) };
+        self.csm_horizon = (up, lowest_sun);
+    }
+
     /// The cascade filter's rotation seed ([`CsmFrame::seed`]).
     pub fn set_csm_seed(&mut self, seed: f32) {
         self.csm_seed = seed;
@@ -1830,7 +1845,8 @@ impl GpuLightmapBaker {
     }
 
     pub(crate) fn set_cascade_daylight(&mut self, sun_dir: Vec3f) {
-        self.csm_sun_up = sun_dir.y > CSM_MIN_SUN_Y;
+        let (up, lowest) = self.csm_horizon;
+        self.csm_sun_up = sun_dir.dot(up) > lowest || lowest <= -1.0;
     }
 
     pub(crate) fn realtime_cascade_pass(&self) -> Option<DrawPassId> {
@@ -3440,8 +3456,9 @@ impl GpuLightmapBaker {
             // or cross-fades into this cascade) is left out of this one. Its
             // shadow is followed onto ground up to 2 m below its base.
             let finer = (ci > 0).then(|| &frame.cascades[ci - 1]);
+            let up = self.csm_horizon.0;
             let held = |band: CasterBand, lo: Vec3f, hi: Vec3f| {
-                finer.is_some_and(|f| band_in(band, ci - 1) && crate::shadow_csm::cascade_holds_shadow(f, lo, hi, 2.0))
+                finer.is_some_and(|f| band_in(band, ci - 1) && crate::shadow_csm::cascade_holds_shadow_along(f, lo, hi, 2.0, up))
             };
             // A caster that cannot rasterize past its tile (the scissor stops
             // it, or it lies wholly inside) draws through the pipeline without
@@ -3769,6 +3786,27 @@ mod tests {
     /// the materials a binding in Realtime. When these were fields of
     /// `BakeState`, pressing F8 in such a world produced no cascades, no
     /// binding, and every dynamic shadow vanished instead of upgrading.
+    /// On a ball's ground the horizon is the place's own: the sun may stand high over it with
+    /// no +Y in its direction.
+    #[test]
+    fn the_sun_is_up_over_the_hosts_horizon() {
+        let mut baker = GpuLightmapBaker::default();
+        let south = v3(0.74, -0.08, 0.67);
+        baker.set_cascade_daylight(south);
+        assert!(!baker.csm_sun_up, "under the world's own horizon");
+        baker.set_csm_horizon(v3(600.0, -500.0, 560.0), CSM_MIN_SUN_Y);
+        baker.set_cascade_daylight(south);
+        assert!(baker.csm_sun_up, "day there");
+        baker.set_cascade_daylight(south * -1.0);
+        assert!(!baker.csm_sun_up, "night there");
+        baker.set_csm_horizon(v3(600.0, -500.0, 560.0), -1.0);
+        baker.set_cascade_daylight(south * -1.0);
+        assert!(baker.csm_sun_up, "a host whose key fades by its colour");
+        baker.set_csm_horizon(v3(0.0, 0.0, 0.0), CSM_MIN_SUN_Y);
+        baker.set_cascade_daylight(v3(0.0, 1.0, 0.0));
+        assert!(baker.csm_sun_up, "no direction is the world's +Y again");
+    }
+
     #[test]
     fn the_cascade_tier_serves_a_world_with_no_atlas_layout() {
         let mut baker = GpuLightmapBaker::default();

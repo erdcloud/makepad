@@ -516,6 +516,13 @@ impl Renderer {
         self.gpu_baker.set_csm_far_reach(metres);
     }
 
+    /// The way up where the view stands and the lowest sun that still casts shadows, for a host
+    /// whose ground is a ball or whose key fades by its colour; see
+    /// [`crate::gpu_lightmap::GpuLightmapBaker::set_csm_horizon`].
+    pub fn set_csm_horizon(&mut self, up: Vec3f, lowest_sun: f32) {
+        self.gpu_baker.set_csm_horizon(up, lowest_sun);
+    }
+
     /// The region the near sun cascade holds when that is tighter than its own slice (or, in XR,
     /// its ring around the eye): a work surface whose millimetre parts need fine shadows. World
     /// bounds; `None`: the ladder alone. See [`crate::shadow_csm::fit_near`].
