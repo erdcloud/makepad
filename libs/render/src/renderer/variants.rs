@@ -753,7 +753,9 @@ pub(crate) mod tests {
     }
 
     /// A value the lamp loop runs across holds a register through all of it,
-    /// so the surface's own terms are computed after the loop.
+    /// so the surface's own terms are computed after the loop. The emission
+    /// is before it: its hook may read an instance's axes, nine numbers the
+    /// loop would hold for it, and leaves three.
     #[test]
     fn the_lamp_loop_runs_before_the_surfaces_other_terms() {
         let mut cx = shader_cx();
@@ -765,6 +767,7 @@ pub(crate) mod tests {
             let shade = crate::shaders::lowered_fn_body(compiled.view().glsl_fragment, "shade_mr_surface_at").expect("the lit surface");
             let at = |call: &str| shade.find(call).unwrap_or_else(|| panic!("no {call} in {shade}"));
             let lamps = at("io_cluster_lights_f0(");
+            assert!(at("io_mat_emission(") < lamps, "the emission after the lamps: {shade}");
             for term in ["io_ssao_for(", "io_model_lightmap_at(", "io_sun_filled(", "io_mat_ambient(", "io_gi_surface_ambient(", "io_sky_env_lit("] {
                 assert!(lamps < at(term), "{term} before the lamps: {shade}");
             }

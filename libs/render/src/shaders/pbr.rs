@@ -330,9 +330,13 @@ script_mod! {
         ) -> vec4 {
             let rough = mr.y
             let metal = mr.x
-            // The lamps come first, while the inputs are all that is live:
-            // their loop is the widest code here, and every term computed
-            // before it holds its registers the whole way through.
+            // The emission before the lamps: what its hook alone reads (an
+            // instance's axes, say) is done with by then, and three numbers
+            // are what it leaves.
+            let emission = self.mat_emission(emission_rgb)
+            // The lamps next, while the inputs are all that is live: their
+            // loop is the widest code here, and every term computed before
+            // it holds its registers the whole way through.
             let local_pbr = self.cluster_lights_f0(light_p_ndl.xyz, n, light_p_ndl.xyz + to_eye, albedo, rough, metal, 1.0, f0)
             // Occlusion, sun visibility and lamps: verbatim from
             // DrawSceneSkinned, so a PBR prop sits in the same light as the
@@ -411,7 +415,6 @@ script_mod! {
             let amb_spec = env * f_env * (ao * sao * spec_occ)
 
             let occlusion = self.material_occlusion_at(uv)
-            let emission = self.mat_emission(emission_rgb)
             // The sun as the light hook sees it: its radiance (colour and
             // shadow, before N.L) and its specular lobe per unit N.L.
             let sun_rad = self.sun_color * (ao_direct * sun_lit)
