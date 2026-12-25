@@ -1106,8 +1106,8 @@ impl Cx {
 
     /// Whether the app's draw walk may run on this beat. Under the virtual clock it runs for a
     /// remote request (a `/step` frame or a grab: `remote_present_owed`; a resize or an input
-    /// that waits for its frame: `remote::frame_awaited`) and until each window shows its first
-    /// frame. A redraw asked for between two steps (an injected pointer move that waits for
+    /// that waits for its frame: `remote::frame_awaited`), until each window shows its first
+    /// frame, and for the first semantic tree of the run (`CxA11y::first_tree_owed`). A redraw asked for between two steps (an injected pointer move that waits for
     /// nothing) waits for the next step: drawn on a beat of the HAL's own in between, it drew the
     /// previous frame's time, and whether the next frame showed that or its own drawing went by
     /// the machine's load.
@@ -1115,6 +1115,7 @@ impl Cx {
         !crate::remote::app_clock::enabled()
             || self.remote_present_owed
             || crate::remote::frame_awaited()
+            || self.a11y.first_tree_owed()
             || self.windows.id_iter().any(|id| !self.hal.glyph_wait.presented.contains(&hal_window_id(id)))
     }
 

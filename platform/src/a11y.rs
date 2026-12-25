@@ -258,6 +258,12 @@ impl CxA11y {
             && self.announcements.is_empty()
             && (self.paths_unknown.is_empty() || self.paths_settled)
     }
+    /// A request waits and no frame has built a tree yet: only a frame can answer it, also under
+    /// the virtual clock, where nothing draws between two steps (the caller steps after its
+    /// answer, so the first request of a run waited out its timeout and did nothing).
+    pub(crate) fn first_tree_owed(&self) -> bool {
+        self.on && self.built.is_none()
+    }
     /// Requests one lookup frame while consumers are active; an empty query requests only
     /// a snapshot acknowledgement. A true result requires the caller to redraw every window.
     /// Invalid queries are logged and leave pending work intact.
@@ -2327,11 +2333,15 @@ mod tests {
             assert!(acked, "a virtual-clock snapshot with a built tree must be acknowledged before another step");
             cx.a11y_consumers_changed(0);
         };
+        assert!(!cx.a11y.first_tree_owed(), "no request, no frame of its own");
         cx.a11y_consumers_changed(REMOTE);
+        assert!(cx.a11y.first_tree_owed(), "the first request draws, with no step");
         cx.call_draw_event(0.0);
+        assert!(!cx.a11y.first_tree_owed(), "once");
         cx.a11y_consumers_changed(0);
         cx.redraw_all();
         request(&mut cx, 1);
+        assert!(!cx.a11y.first_tree_owed(), "a later request is answered from the built tree");
 
         cx.platform_ops.clear();
         cx.call_event_handler(&Event::Signal);
