@@ -496,6 +496,8 @@ script_mod! {
         // that WAS tone mapped.
         to_scene: fn(encoded: vec3) -> vec3 {
             if self.lin_ctl.x > 0.5 { return self.to_lin(encoded) }
+            // Off: as it came, not three powers weighed by zero.
+            if self.display.x <= 0.0 { return encoded }
             return mix(encoded, pow(encoded, vec3(2.2, 2.2, 2.2)), self.display.x)
         }
 

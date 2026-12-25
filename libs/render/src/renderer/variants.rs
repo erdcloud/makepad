@@ -731,6 +731,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_display_space_host_pays_for_no_decode() {
+        let mut cx = shader_cx();
+        cx.with_vm(|vm| {
+            for lane in [ModelLane::Diffuse, ModelLane::Pbr, ModelLane::Splat] {
+                let base = vm.heap().type_default_for_id(lane.type_id()).unwrap();
+                let compiled = crate::shaders::compile_scene_webgl2(vm, base, "texel decode");
+                let decode = crate::shaders::lowered_fn_body(compiled.view().glsl_fragment, "to_scene").expect("the lane decodes its texels");
+                let (same, power) = (decode.find("return p_encoded"), decode.find("pow("));
+                assert!(same.is_some() && same < power, "the texel returns as it came before any power: {decode}");
+            }
+        });
+    }
+
+    #[test]
     fn pbr_extra_outputs_exist_only_in_the_reflections_variant() {
         let mut cx = shader_cx();
         let stock = cx.with_vm(|vm| {
