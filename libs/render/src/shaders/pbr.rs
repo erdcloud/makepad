@@ -317,12 +317,12 @@ script_mod! {
             return gi_pre.xyz + fallback * gi_pre.w
         }
 
-        // stage_p includes the stage transform. Lighting, GI and fog use light_p_ndl.xyz.
+        // stage_p includes the stage transform (spos: its clip position). Lighting, GI and fog use light_p_ndl.xyz.
         // Mesh adapters supply their interpolated vertex light and chart values unchanged.
         // gi_pre is an early GI receive (rgb + fallback weight) for the hoisted terrain variant.
         shade_mr_surface_at: fn(
             stage_p: vec4, light_p_ndl: vec4, geo_n: vec3, to_eye: vec3,
-            screen_uv: vec2, fog: float, tint: vec4, uv: vec2,
+            spos: vec4, fog: float, tint: vec4, uv: vec2,
             ao_uv: vec2, lm_uv: vec2, ground: vec4,
             legacy_dl: vec3, legacy_direct: vec3, legacy_ambient: vec3,
             albedo: vec3, surf_w: float, mr: vec2, n: vec3, least: vec3,
@@ -351,7 +351,7 @@ script_mod! {
             // specular — never the sun's diffuse or its lobe.
             var sao = 1.0
             if self.ssao_ctl.x > 0.001 {
-                sao = 1.0 - (1.0 - self.ssao_map.sample_nearest(screen_uv).x) * self.ssao_ctl.x
+                sao = 1.0 - (1.0 - self.ssao_for(stage_p, spos)) * self.ssao_ctl.x
             }
             let lm = self.model_lightmap_at(light_p_ndl, geo_n, lm_uv, ground)
             let sun_all = lm.w * sun_visibility
@@ -607,7 +607,7 @@ script_mod! {
         shade_mr_surface: fn(albedo: vec3, surf_w: float, mr: vec2, n: vec3, least: vec3, f0: vec3, sun_visibility: float, gi_pre: vec4) -> vec4 {
             return self.shade_mr_surface_at(
                 self.world, self.v_csm, self.v_csm_n, self.toward_eye(self.v_csm.xyz),
-                self.model_screen_uv(self.v_spos), self.v_fog, self.v_tint, self.v_uv,
+                self.v_spos, self.v_fog, self.v_tint, self.v_uv,
                 self.v_ao_uv, self.v_lm_uv, self.v_lmg, self.v_dl, self.v_direct, self.v_ambient,
                 albedo, surf_w, mr, n, least, f0, sun_visibility, self.mesh_emission_at(self.v_uv), gi_pre
             )

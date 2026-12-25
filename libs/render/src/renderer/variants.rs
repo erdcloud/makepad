@@ -744,6 +744,25 @@ pub(crate) mod tests {
         });
     }
 
+    /// The AO map may be a frame old ([`Renderer::set_ssao_reproject`]): no
+    /// lane reads it but where the fragment stood when it was made.
+    #[test]
+    fn every_model_lane_reads_the_ao_map_through_the_reprojection() {
+        let mut cx = shader_cx();
+        cx.with_vm(|vm| {
+            for lane in [ModelLane::Diffuse, ModelLane::Pbr, ModelLane::Splat] {
+                let base = vm.heap().type_default_for_id(lane.type_id()).unwrap();
+                let compiled = crate::shaders::compile_scene_webgl2(vm, base, "ambient occlusion");
+                let fragment = compiled.view().glsl_fragment;
+                let read = crate::shaders::lowered_fn_body(fragment, "ssao_for").expect("the lane reads the AO map");
+                assert!(read.contains("uni_ssao_prev") && read.contains("ssao_map"), "{read}");
+                let elsewhere = fragment.replace(&read, "");
+                let stray = elsewhere.lines().find(|l| l.contains("ssao_map") && !l.contains("uniform "));
+                assert_eq!(stray, None, "a second lookup skips the reprojection");
+            }
+        });
+    }
+
     #[test]
     fn pbr_extra_outputs_exist_only_in_the_reflections_variant() {
         let mut cx = shader_cx();

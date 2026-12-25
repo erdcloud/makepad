@@ -355,16 +355,18 @@ script_mod! {
         // This fragment's screen-space AO (1 = open): the map at its screen
         // position, or with `ssao_ctl.y` at its position in the frame the
         // map was made from (open where it was off that screen).
-        ssao_at: fn() -> float {
-            var c = self.v_spos
+        ssao_at: fn() -> float { return self.ssao_for(self.world, self.v_spos) }
+        // The same for a surface at `stage_p` whose clip position is `spos`
+        // (the PBR surface, which a mesh or a traced hit hands its own).
+        ssao_for: fn(stage_p: vec4, spos: vec4) -> float {
+            var c = spos
             if self.ssao_ctl.y > 0.5 {
-                c = self.ssao_prev * vec4(self.world.x, self.world.y, self.world.z, 1.0)
+                c = self.ssao_prev * vec4(stage_p.x, stage_p.y, stage_p.z, 1.0)
                 if c.w <= 0.000001 {
                     return 1.0
                 }
             }
-            let sp = c.xy / max(c.w, 0.000001)
-            let suv = vec2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5)
+            let suv = self.model_screen_uv(c)
             if suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0 {
                 return 1.0
             }

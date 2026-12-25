@@ -261,7 +261,7 @@ script_mod! {
             let to_eye = -ray_world * (distance / stage_units)
             let zero_uv = vec2(0.0, 0.0)
             let lit = self.shade_mr_surface_at(stage, vec4(wp.xyz, ndl), geo, to_eye,
-                self.model_screen_uv(clip), fog, vec4(1.0, 1.0, 1.0, 1.0), vec2(voxel_ao, 0.0), mr_raw.zw, zero_uv,
+                clip, fog, vec4(1.0, 1.0, 1.0, 1.0), vec2(voxel_ao, 0.0), mr_raw.zw, zero_uv,
                 self.trace_ground(wp.xyz, sun), self.dl_sum_gated(wp.xyz, geo),
                 self.sun_color * ndl, mix(self.sun_ground, self.sun_sky, hemi), albedo, base.w,
                 mr, geo, vec3(0.0, 0.0, 0.0), f0, 1.0, self.traced_emission(hit.w), gi_pre)
