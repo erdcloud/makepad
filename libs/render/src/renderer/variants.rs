@@ -28,6 +28,10 @@
 //! mask) go through the variant without `clip`: a pipeline that can discard
 //! costs a tile GPU its hidden-surface removal (on the Mac mini, the race's
 //! props cost 2.4 ms more at 1580x1520 with the hook than without it).
+//! None of them blends either, so that variant also leaves out what only a
+//! blended layer reads (`finish_lit`). A material's own program leaves it out
+//! of every shader but the one its blended layers draw through
+//! (`CustomMaterial::blended_shader`).
 
 use super::*;
 use crate::GiReceivers;
@@ -102,6 +106,10 @@ pub(crate) struct Features {
     pub paint: bool,
     /// The host keeps a clip plane or a box (`host_cut`, `host_cut_at`).
     pub host_cut: bool,
+    /// The draw can be a blended layer: `finish_lit` weighs the light by the
+    /// coverage and the reflection's Fresnel share. Reading them there keeps
+    /// the whole specular response in a program whose look leaves it out.
+    pub blend: bool,
 }
 
 impl Features {
@@ -171,6 +179,10 @@ script_mod! {
         // No clip plane and no box: nothing is cut.
         host_cut_at: fn(wp: vec3, element: float) {}
         host_cut: fn() {}
+        // Not a blended layer: the surface covers its pixels.
+        finish_lit: fn(lit: vec3, spec: vec3, surf_w: float, f_env: vec3) -> vec4 {
+            return self.mat_finish(vec4(self.to_display(lit), 1.0))
+        }
     }
 }
 
@@ -206,12 +218,12 @@ impl Renderer {
     }
 
     /// The features this frame's lane uniforms leave on (what
-    /// `bind_model_lane` writes), with `clip` on.
+    /// `bind_model_lane` writes), with `clip` and `blend` on.
     pub(super) fn lane_features(&self) -> Features {
         let (gi, gi_debug) = self.gi.shader_features();
         let settled = crate::gpu_lightmap::dynamic_shadow_tiers(self.gpu_baker.mode()).static_csm;
         let csm = settled || self.gpu_baker.csm_binding().is_some_and(|(frame, _, _)| frame.on);
-        Features { clip: true, gi, gi_screen: false, gi_debug, csm, settled, csm_debug: csm && self.shadow_debug, cluster: self.clustered.active(self.clustered_enabled), local_shadows: self.clustered.shadows_active(self.clustered_enabled), reflections: self.ssr.active(), paint: self.paint_bound(), host_cut: self.host_cut_bound() }
+        Features { clip: true, gi, gi_screen: false, gi_debug, csm, settled, csm_debug: csm && self.shadow_debug, cluster: self.clustered.active(self.clustered_enabled), local_shadows: self.clustered.shadows_active(self.clustered_enabled), reflections: self.ssr.active(), paint: self.paint_bound(), host_cut: self.host_cut_bound(), blend: true }
     }
 
     /// A traced caster selects its Outside shader before the cascades, light grid
@@ -225,6 +237,8 @@ impl Renderer {
             csm: true, settled: crate::gpu_lightmap::dynamic_shadow_tiers(self.gpu_baker.mode()).static_csm,
             csm_debug: self.shadow_debug, cluster: self.clustered_enabled, local_shadows: self.clustered_enabled,
             reflections: self.ssr.active(), paint: self.paint_bound(), host_cut: self.host_cut_bound(),
+            // The traced lane draws its surfaces opaque (draw_models.rs).
+            blend: false,
         }
     }
 
@@ -295,7 +309,7 @@ impl Renderer {
         let (lane, features) = self.world_frame_features().into_iter()
             .flat_map(|features| STAGED_LANES.into_iter().flat_map(move |(lane, without_clip)| {
                 std::iter::once(features).chain(features.with_gi_screen(lane, receivers)).flat_map(move |features| {
-                    let bare = (without_clip && opaque).then_some((lane, Features { clip: false, ..features }));
+                    let bare = (without_clip && opaque).then_some((lane, Features { clip: false, blend: false, ..features }));
                     std::iter::once((lane, features)).chain(bare)
                 })
             }))
@@ -368,7 +382,7 @@ impl Renderer {
         let opaque = if std::env::var_os("MAKEPAD_OPAQUE_VARIANT").is_some_and(|v| v == "0") {
             None
         } else {
-            self.variant(cx, lane, Features { clip: false, ..features })
+            self.variant(cx, lane, Features { clip: false, blend: false, ..features })
         };
         (full, opaque)
     }
@@ -455,7 +469,7 @@ pub(crate) fn scene_variant(vm: &mut ScriptVm, base: ScriptObject, features: Fea
     // The cascade debug view also samples visibility on unlit lanes.
     let sample_csm = features.csm && (lit || features.csm_debug);
     // (when to replace, the method, its replacement)
-    let replace: [(bool, LiveId, LiveId); 24] = [
+    let replace: [(bool, LiveId, LiveId); 25] = [
         (!features.clip, id!(clip), id!(clip)),
         (!features.gi || !lit, id!(gi_ambient), id!(gi_ambient)),
         (!features.gi || !lit, id!(gi_ambient_at), id!(gi_ambient_at)),
@@ -481,6 +495,7 @@ pub(crate) fn scene_variant(vm: &mut ScriptVm, base: ScriptObject, features: Fea
         (!features.paint, id!(paint_metal), id!(paint_metal)),
         (!features.host_cut, id!(host_cut_at), id!(host_cut_at)),
         (!features.host_cut, id!(host_cut), id!(host_cut)),
+        (!features.blend, id!(finish_lit), id!(finish_lit)),
     ];
     let mut replaced = false;
     for (apply, method, stub) in replace {
@@ -677,6 +692,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_a_blended_layers_shader_weighs_its_coverage() {
+        let mut cx = shader_cx();
+        cx.with_vm(|vm| {
+            for lane in [ModelLane::Pbr, ModelLane::Splat] {
+                let base = vm.heap().type_default_for_id(lane.type_id()).unwrap();
+                for blend in [false, true] {
+                    let features = Features { blend, ..Default::default() };
+                    let obj = variant_object(vm, base, features, true).unwrap_or(base);
+                    let compiled = crate::shaders::compile_scene_webgl2(vm, obj, "blended finish");
+                    let finish = crate::shaders::lowered_fn_body(compiled.view().glsl_fragment, "finish_lit").expect("the lit surface's finish");
+                    for read in ["uni_alpha_mode", "p_spec", "p_surf_w", "p_f_env"] {
+                        assert_eq!(finish.contains(read), blend, "{read} with {features:?}: {finish}");
+                    }
+                    assert!(finish.contains("io_mat_finish(") && finish.contains("io_to_display("), "{features:?}: {finish}");
+                }
+            }
+        });
+    }
+
+    #[test]
     fn pbr_extra_outputs_exist_only_in_the_reflections_variant() {
         let mut cx = shader_cx();
         let stock = cx.with_vm(|vm| {
@@ -787,7 +822,7 @@ pub(crate) mod tests {
             for (clip, reflections) in [(false, false), (false, true), (true, true)] {
                 let features = Features {
                     clip, gi: true, gi_screen: false, gi_debug: true, csm: true, settled: false,
-                    csm_debug: true, cluster: true, local_shadows: true, reflections, paint: true, host_cut: true,
+                    csm_debug: true, cluster: true, local_shadows: true, reflections, paint: true, host_cut: true, blend: true,
                 };
                 let label = format!("outside sphere {features:?}");
                 let obj = textured.scene_object(vm, features, false).expect("textured sphere variant");
@@ -1721,7 +1756,7 @@ pub(crate) mod tests {
             for &features in &sets {
                 for features in std::iter::once(features).chain(features.with_gi_screen(lane, receivers)) {
                     for clip in [true, false] {
-                        let id = renderer.variant(cx, lane, Features { clip, ..features })
+                        let id = renderer.variant(cx, lane, Features { clip, blend: clip, ..features })
                             .expect("the staged lane variant must have the stock layout");
                         ids.push(id);
                     }
@@ -1938,7 +1973,7 @@ pub(crate) mod tests {
                 Features { clip: true, ..lit_world },
                 Features { settled: false, ..lit_world },
                 Features { gi_screen: false, ..lit_world },
-                Features { gi: true, gi_screen: true, gi_debug: true, csm: true, settled: false, csm_debug: true, cluster: true, local_shadows: true, clip: false, reflections: false, paint: true, host_cut: true },
+                Features { gi: true, gi_screen: true, gi_debug: true, csm: true, settled: false, csm_debug: true, cluster: true, local_shadows: true, clip: false, reflections: false, paint: true, host_cut: true, blend: true },
             ] {
                 for (lane, _) in STAGED_LANES {
                     if features.reflections && !matches!(lane, ModelLane::Pbr | ModelLane::Splat) { continue }

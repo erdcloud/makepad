@@ -1069,14 +1069,23 @@ impl CustomMaterial {
     /// draw of it cuts a pixel. Built on first use; until then (its VM is
     /// busy), or when a variant's layout differs, the stock shader.
     pub(crate) fn shaders(&mut self, cx: &mut Cx, features: Features) -> (Option<DrawShaderId>, Option<DrawShaderId>) {
+        self.variant_shaders(cx, self.variant_key(features))
+    }
+
+    /// The shader the material's blended layers draw through: a program that
+    /// does not blend by itself keeps `blend` only here.
+    pub(crate) fn blended_shader(&mut self, cx: &mut Cx, features: Features) -> Option<DrawShaderId> {
+        self.variant_shaders(cx, Features { blend: true, ..self.variant_key(features) }).0
+    }
+
+    fn variant_shaders(&mut self, cx: &mut Cx, features: Features) -> (Option<DrawShaderId>, Option<DrawShaderId>) {
         let Some(stock) = self.stock else { return (None, None) };
         if variants_off() {
             return (Some(stock), None);
         }
-        let features = self.variant_key(features);
         if !self.variants.contains_key(&features) {
             let Some(program) = self.program.clone() else { return (Some(stock), None) };
-            let (lit, opaque) = (self.lit(), self.cuts_no_pixel(cx) && std::env::var_os("MAKEPAD_OPAQUE_VARIANT").is_none_or(|v| v != "0"));
+            let (lit, opaque) = (self.lit(), !features.blend && self.cuts_no_pixel(cx) && std::env::var_os("MAKEPAD_OPAQUE_VARIANT").is_none_or(|v| v != "0"));
             let mut built = None;
             let mut failed = None;
             let mut run = |vm: &mut ScriptVm| {
@@ -1123,8 +1132,12 @@ impl CustomMaterial {
     /// The feature set a variant is built and kept for. Arbitrary
     /// light/lighting hooks can make ambient specular non-additive: those
     /// programs keep their own reflection until they expose a separable term.
+    /// `blend` is the program's own (`blended_shader` turns it on).
     fn variant_key(&self, features: Features) -> Features {
-        Features { clip: true, reflections: features.reflections && !self.plan.builtins.contains(&Builtin::HookedCompose), ..features }
+        Features {
+            clip: true, blend: matches!(self.blend, Blend::Over),
+            reflections: features.reflections && !self.plan.builtins.contains(&Builtin::HookedCompose), ..features
+        }
     }
 
     /// The material built again from its recipe in the VM that owns its
@@ -2027,7 +2040,7 @@ mod tests {
             let program = m.program.as_ref().unwrap().as_object();
             // Every feature on but `clip`, and every feature off: each has
             // the stock layout (build_variant checks it).
-            let all = Features { clip: false, gi: true, gi_screen: true, gi_debug: true, csm: true, settled: false, csm_debug: true, cluster: true, local_shadows: true, reflections: false, paint: true, host_cut: true };
+            let all = Features { clip: false, gi: true, gi_screen: true, gi_debug: true, csm: true, settled: false, csm_debug: true, cluster: true, local_shadows: true, reflections: false, paint: true, host_cut: true, blend: true };
             for features in [all, Features { settled: true, ..all }, Features::default()] {
                 let variant = build_variant(vm, program, stock, features, true).ok().flatten().expect("the stock layout");
                 assert_ne!(stock, variant);

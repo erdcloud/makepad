@@ -1675,6 +1675,7 @@ impl Renderer {
 
     pub(super) fn traced_outside_features(&self) -> super::variants::Features {
         let mut f = self.lane_features();
+        f.blend = false;
         f.gi_screen = f.gi;
         f
     }

@@ -669,8 +669,8 @@ impl Renderer {
     fn draw_stream_with(&mut self, cx: &mut Cx3d, draw: &mut ModelDraw<'_>, eye: Vec3f, fog: (Vec3f, f32), sun: &SunLight) {
         self.bind_model_lane(cx, draw, eye, fog, sun);
         // The lane's shader variant for this frame's features, and for
-        // layers that cut no pixel (not dithered, texture fully opaque) the
-        // one without `clip` (renderer/variants.rs).
+        // layers that cut no pixel (not dithered, texture fully opaque) and
+        // do not blend the one without `clip` (renderer/variants.rs).
         let model_lane = match draw {
             ModelDraw::City(_) => Some(super::variants::ModelLane::City),
             ModelDraw::Diffuse(_) => Some(super::variants::ModelLane::Diffuse),
@@ -724,7 +724,7 @@ impl Renderer {
                 draw.base().draw_vars.set_texture(5, d);
                 draw.base().draw_vars.set_uniform(cx.cx, live_id!(detail_st), &[s[0], s[1]]);
                 draw.set_material(cx.cx, mat);
-                let cut = dither > 0.5 || mat.cutout;
+                let cut = dither > 0.5 || mat.cutout || draw.base().draw_vars.options.alpha_blend;
                 draw.submit_as(cx, 0.0, &mut fur_budget, opaque.filter(|_| !cut));
             }
         };

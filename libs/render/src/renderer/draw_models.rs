@@ -753,6 +753,15 @@ impl Renderer {
         let opaque = match (&mut draw, model_lane) {
             (draw, Some(model_lane)) => self.select_model_shader(cx, &mut draw.base().draw_vars, model_lane)
                 .filter(|id| cx.draw_shader_ready_here(*id)),
+            // Its blended layers, replayed after the opaque ones: the variant
+            // that weighs their coverage, or the stock program, which has
+            // every feature, while only that one can draw here.
+            (ModelDraw::Custom(_, m), None) if phase == LayerPhase::Blended => {
+                let blended = m.blended_shader(cx.cx, self.lane_features());
+                let ready = |id: &DrawShaderId| cx.draw_shader_ready_here(*id);
+                m.draw.draw_vars.draw_shader_id = blended.filter(ready).or(m.stock_shader().filter(ready)).or(blended);
+                None
+            }
             // A Splash material's variants of its own program; the one
             // without `clip` only when no hook of it can cut a pixel
             // (custom_material.rs).
