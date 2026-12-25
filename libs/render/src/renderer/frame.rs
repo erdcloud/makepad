@@ -588,6 +588,10 @@ impl Renderer {
         let sun_casters = tiers.csm && cascades;
         if sun_casters || (local_shadows && build_lights) {
             self.ensure_entity_caster_geometries(cx.cx);
+            // The traced layers' slots come with the static caster list,
+            // whose rebuild waits for the frame's first reader.
+            self.sync_csm_custom_casters();
+            self.refresh_csm_static_casters();
             let mut static_movers = std::mem::take(&mut self.frame_static_movers);
             self.collect_lm_movers(world, eye_pos, lod_scale, skinned.as_ref().map(|b| b.items.as_slice()), &mut static_movers, &mut lm_movers);
             self.frame_static_movers = static_movers;

@@ -221,10 +221,13 @@ fn a_slot_command_wins_over_a_model_command() {
     let padded = crate::lightmap::world_bounds(&rooms[2].transform, (fixed.min - pad, fixed.max + pad));
     renderer.install_uploaded_static("map", fixed.clone());
     renderer.set_models(rooms.clone());
+    // What the frame does before anything reads the casters.
+    let settle = |r: &mut Renderer| { r.sync_csm_custom_casters(); r.refresh_csm_static_casters(); };
+    settle(&mut renderer);
     assert!(renderer.csm_static_casters.iter().all(|m| m.material.is_none()));
     assert_eq!(renderer.csm_static_casters.iter().filter(|m| m.geometry == door_geometry).count(), 4);
     assert!(renderer.install_custom_material("door_glass".into(), program));
-    renderer.sync_csm_custom_casters();
+    settle(&mut renderer);
     let (overridden, stock) = renderer.csm_static_casters.split_last().unwrap();
     let caster = overridden.material.as_ref().expect("the sync after an install rebuilds the already placed door's caster");
     assert_eq!(overridden.geometry, door_geometry);
@@ -236,24 +239,27 @@ fn a_slot_command_wins_over_a_model_command() {
 
     // A review camera borrows the host's programs only while it draws; its static door resolves them then.
     let mut review = renderer.fork_scene_for_review();
+    settle(&mut review);
     assert!(review.csm_static_casters.iter().all(|m| m.material.is_none()), "a fresh fork holds no programs");
     review.swap_review_materials(&mut renderer);
-    review.sync_csm_custom_casters();
+    settle(&mut review);
     let borrowed = review.csm_static_casters.last().and_then(|m| m.material.as_ref()).map(|c| c.shader);
     assert_eq!(borrowed, Some(shadow), "a review camera's static door casts through the borrowed program");
     review.swap_review_materials(&mut renderer);
-    renderer.sync_csm_custom_casters();
+    settle(&mut renderer);
     assert!(renderer.csm_static_casters.last().unwrap().material.is_some(), "the host keeps its resolved casters");
 
     let blocks = renderer.csm_static_blocks.as_ptr();
     let edited_params = vec4(0.125, 0.5, 0.75, 1.0);
     renderer.rebuild_models(|copies| copies[2].layer_materials[0].material.params = edited_params);
+    settle(&mut renderer);
     let edited = renderer.csm_static_casters.last().unwrap();
     assert_eq!(edited.geometry, door_geometry);
     assert_eq!(edited.material.as_ref().unwrap().params, edited_params, "the static door follows its current parameters");
     assert_eq!(renderer.csm_static_blocks.as_ptr(), blocks, "a parameter edit reuses the spatial blocks");
 
     renderer.rebuild_models(|copies| copies[2].layer_materials.clear());
+    settle(&mut renderer);
     assert_eq!(renderer.csm_static_casters.iter().filter(|m| m.geometry == door_geometry && m.material.is_none()).count(), 4,
         "unbinding the static door restores its stock caster");
     renderer.set_models(rooms);
@@ -361,9 +367,10 @@ fn a_slot_command_wins_over_a_model_command() {
     assert_eq!(caster.params, params);
 
     renderer.install_uploaded_static("map", fixed);
+    settle(&mut renderer);
     assert!(renderer.csm_static_casters.iter().any(|m| m.material.is_some()));
     renderer.retain_custom_materials(&[]);
-    renderer.sync_csm_custom_casters();
+    settle(&mut renderer);
     assert_eq!(renderer.csm_static_casters.iter().filter(|m| m.geometry == door_geometry && m.material.is_none()).count(), 4,
         "removing the program restores every static door's stock caster");
 }

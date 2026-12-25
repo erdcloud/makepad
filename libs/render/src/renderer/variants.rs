@@ -1341,6 +1341,7 @@ pub(crate) mod tests {
         let eye = Vec3f::default();
         let mut movers = Vec::new();
         let mut static_movers = Default::default();
+        renderer.refresh_csm_static_casters();
         renderer.collect_lm_movers(&world, eye, 1.0, None, &mut static_movers, &mut movers);
         renderer.admit_traced_casters(scene);
         assert!(movers.is_empty(), "the fixed sibling belongs to the static caster path");

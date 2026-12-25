@@ -645,7 +645,10 @@ fn retire_placed_copy_keeps_other_slots_intact() {
         });
     };
     refill(&mut renderer, &copies, true);
-    let refresh = |r: &mut Renderer| r.placed_blocks.refresh(&r.static_models, &r.placed_models, r.placed_scene_signature);
+    let refresh = |r: &mut Renderer| {
+        r.placed_blocks.refresh(&r.static_models, &r.placed_models, r.placed_scene_signature);
+        r.refresh_csm_static_casters();
+    };
     refresh(&mut renderer);
     let (models, scene, paint, gi_rev) = (renderer.models_rev, renderer.placed_scene_signature,
         renderer.placed_paint_signature, renderer.models_gi_rev);
@@ -773,7 +776,9 @@ fn retire_placed_copy_keeps_other_slots_intact() {
         assert_eq!(r.placed_models.live().map(|(i, _)| i).collect::<Vec<_>>(),
             (0..copies.len()).filter(|i| !removed.contains(i)).collect::<Vec<_>>(), "live enumeration must preserve slot IDs");
         let (actual_blocks, actual_loose, actual_visible) = r.placed_blocks.snapshot(r);
-        assert_eq!(actual_visible, visible.iter().copied().filter(|i| !removed.contains(i)).collect::<Vec<_>>(),
+        // Models draw nearest first, so a model that lost its nearest copy may draw later: compare model by model.
+        let by_model = |mut slots: Vec<usize>| { slots.sort_by_key(|&i| &copies[i].model); slots };
+        assert_eq!(by_model(actual_visible), by_model(visible.iter().copied().filter(|i| !removed.contains(i)).collect()),
             "colour draw order must lose exactly the retired slots");
         let mut expected_blocks = blocks.clone();
         for (_, _, members) in &mut expected_blocks { members.retain(|m| !removed.contains(&(m.0 as usize))); }
@@ -903,6 +908,7 @@ fn retire_placed_copy_keeps_other_slots_intact() {
     renderer.retire_placed_copy(TREE);
     renderer.retire_placed_copy(dropped);
     renderer.set_models(changed[..dropped].to_vec());
+    refresh(&mut renderer);
     assert_eq!(renderer.placed_models.live().count(), dropped, "a shorter list restores every slot it retains");
     assert!(renderer.csm_static_casters.iter().any(|m| slot(m.transform.v[14]) == TREE && cascade_overlaps(&cascade, m.min, m.max)),
         "the shorter list must rebuild the still-listed tree's visible casters");

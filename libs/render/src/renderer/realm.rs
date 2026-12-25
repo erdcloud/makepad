@@ -740,6 +740,8 @@ impl Renderer {
     /// bake inputs until the host hands a changed list (a different placed scene
     /// signature or length). Identical refills and tint changes keep it retired.
     pub fn retire_placed_copy(&mut self, slot: usize) {
+        // The copy's casters and lamp are read from the static caster list.
+        self.refresh_csm_static_casters();
         let placed = &mut self.placed_models;
         // Only the host's list can retire; the frame's transient item tail cannot.
         let Some(copy) = placed.copies.get(slot).filter(|_| slot < placed.retired.len()) else {
