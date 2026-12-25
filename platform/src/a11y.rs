@@ -103,7 +103,7 @@ pub enum LookupSource {
 pub struct CxA11y {
     pub on: bool,
     consumers: u32,
-    /// A virtual-clock lookup keeps the builder on until the next draw finishes.
+    /// Set by the first virtual-clock lookup and kept: every later drawn frame builds the tree.
     build_on_step: bool,
     frame: u64,
     windows: HashMap<WindowKey, WindowTree>,
@@ -1139,10 +1139,6 @@ impl Cx {
         if a11y.frame_covers {
             a11y.built = Some((self.event_id, self.keyboard.key_focus()));
         }
-        if a11y.build_on_step {
-            a11y.build_on_step = false;
-            a11y.set_consumers(a11y.consumers);
-        }
         self.platform_ops = ops;
         self.a11y = a11y;
     }
@@ -1188,10 +1184,11 @@ impl Cx {
     /// acknowledged at once over it too. Waiting for a frame there waited out each read's
     /// timeout while the caller that steps waited for the read (an app run's 5 fps pass: every
     /// layout read 5 s, its counter's clicks unseen, 11-19). The caller's hold ends with its
-    /// read, before it steps, so under the virtual clock a lookup also keeps the builder on
-    /// through the next frame that draws (`build_on_step`): that frame publishes what changed,
-    /// and the next snapshot shows it. Without it no stepped frame built a tree while no read
-    /// was running, and every later snapshot showed the first one's tree (11-26). The read asks
+    /// read, before it steps, so under the virtual clock the first lookup keeps the builder on
+    /// for the rest of the run (`build_on_step`): every stepped frame publishes what changed, and
+    /// a snapshot shows the last one. Without it no stepped frame built a tree while no read was
+    /// running, and every later snapshot showed the first one's tree (11-26); on for one frame
+    /// only, a read after `step frames=20` showed the first of the twenty (12-25). The read asks
     /// for no frame of its own: a read never makes the app unsettled. After a partial frame the
     /// tree may keep a node a widget that did not redraw left behind; under the virtual clock
     /// that is accepted: a caller that wants a fresher tree steps a frame first.
@@ -2310,12 +2307,12 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_virtual_clock_snapshot_refreshes_on_the_next_draw_after_release() {
+    fn a_virtual_clock_snapshot_shows_the_last_stepped_frame() {
         use crate::event::Event;
         use makepad_a11y::consumer::REMOTE;
         let mut title = "Welcome";
         let mut cx = Cx::new(Box::new(move |cx, event| match event {
-            Event::Signal => title = "Ready",
+            Event::Signal => title = if title == "Welcome" { "Ready" } else { "Open" },
             Event::Draw(_) if cx.a11y.on => {
                 let root = cx.a11y.begin_node(1, None);
                 cx.a11y.begin_window(WindowId(0, 1));
@@ -2346,13 +2343,17 @@ mod tests {
         cx.platform_ops.clear();
         cx.call_event_handler(&Event::Signal);
         cx.call_draw_event(1.0);
-        let published = cx.platform_ops.iter().any(|op| match op {
+        let published = |cx: &Cx, name: &str| cx.platform_ops.iter().any(|op| match op {
             CxOsOp::A11yUpdate { bytes, .. } => makepad_a11y::wire::decode_update(bytes).unwrap()
-                .nodes.iter().any(|n| n.name == "Ready"),
+                .nodes.iter().any(|n| n.name == name),
             _ => false,
         });
-        assert!(published, "the stepped frame must publish the changed window title after the request released its hold");
-        assert!(!cx.a11y.on, "one stepped draw must finish the outstanding tree build");
+        assert!(published(&cx, "Ready"), "the stepped frame must publish the changed window title after the request released its hold");
+        // the second frame of one step, with no read between
+        cx.call_event_handler(&Event::Signal);
+        cx.redraw_all();
+        cx.call_draw_event(2.0);
+        assert!(published(&cx, "Open"), "and so must every later frame: a read after a step of many frames shows the last");
         request(&mut cx, 2);
         assert!(!cx.need_redrawing(), "reading the current tree must not ask for a frame: a read never makes the app unsettled");
         assert!(cx.a11y.on, "the builder stays on after the read for the next stepped draw");
