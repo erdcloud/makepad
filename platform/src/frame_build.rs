@@ -494,11 +494,15 @@ impl FrameBuilder {
     /// When `serial` was a window frame submitted to `target` for presenting (a frame on the
     /// glass): the live patches it was built with.
     pub(crate) fn frame_done(&mut self, target: Id, serial: u64) -> Option<u64> {
-        // Texture targets may reuse a window's numeric id; only a submitted window frame counts.
-        if self.window_submitted.get(&target) == Some(&serial) {
-            self.window_completed.insert(target, serial);
+        // Texture targets may reuse a window's numeric id; only a submitted window frame counts:
+        // the newest one, or an older one while newer ones are already on their way (a GPU
+        // slower than the beat always has one, and nothing would ever count as completed).
+        let presented = self.window_presenting.remove(&(target, serial));
+        if presented.is_some() || self.window_submitted.get(&target) == Some(&serial) {
+            let done = self.window_completed.entry(target).or_insert(0);
+            *done = (*done).max(serial);
         }
-        self.window_presenting.remove(&(target, serial))
+        presented
     }
 
     pub(crate) fn window_closed(&mut self, window: Id) {
@@ -3446,6 +3450,25 @@ use mod.shader
 
         fb.backend_changed(fb.info);
         assert_eq!((fb.pipelines_pending(), scan(&fb)), (0, 0));
+    }
+
+    /// A GPU slower than the beat: a newer frame is submitted before the one before it is done.
+    /// Each still counts when it is done (a stepped frame waits for its own), never back again,
+    /// and a target that only shares the window's number does not count.
+    #[test]
+    fn a_window_frame_completes_while_newer_ones_are_on_their_way() {
+        let mut fb = FrameBuilder::default();
+        let window = Id::new(0, 1);
+        for serial in [5, 6, 7] {
+            fb.window_submitted.insert(window, serial);
+            fb.window_presenting.insert((window, serial), 0);
+        }
+        assert!(fb.frame_done(window, 5).is_some());
+        assert_eq!(fb.window_completion(window), 5, "6 and 7 are on their way");
+        assert!(fb.frame_done(window, 4).is_none(), "a texture target's frame");
+        assert!(fb.frame_done(window, 7).is_some());
+        assert!(fb.frame_done(window, 6).is_some());
+        assert_eq!(fb.window_completion(window), 7);
     }
 
     /// A live shader edit: the pass keeps its last picture while the new pipeline compiles,
