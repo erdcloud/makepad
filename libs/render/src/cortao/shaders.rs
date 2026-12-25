@@ -27,6 +27,9 @@
 // - A minimum occluder height (CortaoConfig::min_occluder, 0 by default): a tap
 //   counts only when it rises more than that above the centre's tangent plane, and
 //   that plane's normal is then taken from the depth twice the floor away.
+// - A still pattern (CortaoConfig::still, off by default; u_seed.z): turns, reach,
+//   slices and the normals' dither take 25 even steps that repeat every five pixels
+//   each way, no hash; a wide filter averages over all 25, a small one ends on edges.
 // - Hardware-depth surface and reconstructed-normal host hooks, rigid -z view,
 //   y-down pixels, clear-depth rejection and relative sliver/zero-length guards.
 // - Inverse child lookup writes an R32F atlas, clearing unused texels; normal
@@ -80,6 +83,16 @@ script_mod! {
     }
     let cortao_hash2 = fn(n: vec2u) -> vec2u {
         return vec2u(cortao_hash(n.x), cortao_hash(n.y))
+    }
+    // The still pattern: 0..24, each once in any square of five by five pixels.
+    let cortao_tile = fn(p: vec2f) -> float {
+        let x = floor(p.x)
+        let y = floor(p.y)
+        return 5.0 * modf(x + 2.0 * y, 5.0) + modf(2.0 * x + y, 5.0)
+    }
+    // Its 25 even steps over 0..1 (m: 1, 7, 6, 4, 3: any two of them lie well apart).
+    let cortao_step = fn(k: float, m: float) -> float {
+        return fract((k * m + 0.5) / 25.0)
     }
     let cortao_sign = fn(v: vec2f) -> vec2f {
         var s = vec2(1.0, 1.0)
@@ -307,8 +320,12 @@ script_mod! {
                 let surface = self.surface(source)
                 if surface.w > 0.0 && surface.z < 0.0 {
                     let normal = self.surface_normal(source, surface.xyz)
-                    let random = cortao_hash(cortao_seed(vec2u(x, y)) + seed)
-                    let dither = vec2(f32(random & 65535u), f32(random >> 16u)) * (1.0 / 65535.0)
+                    let k = cortao_tile(source)
+                    var dither = vec2(cortao_step(k, 4.0), cortao_step(k, 3.0))
+                    if self.u_seed.z < 0.5 {
+                        let random = cortao_hash(cortao_seed(vec2u(x, y)) + seed)
+                        dither = vec2(f32(random & 65535u), f32(random >> 16u)) * (1.0 / 65535.0)
+                    }
                     let packed = cortao_depth_pack(-surface.z, self.u_depth_code) | (cortao_encode_normal(normal, dither) & 1023u)
                     self.fb0 = vec4(asfloat(packed), 0.0, 0.0, 1.0)
                     if level == 0u { self.fb1 = vec4(asfloat(cortao_oct_encode(normal)), 0.0, 0.0, 1.0) }
@@ -471,9 +488,17 @@ script_mod! {
                 let seed = u32(self.u_seed.x) | (u32(self.u_seed.y) << 16u)
                 let pixel_seed = cortao_seed(vec2u(u32(pixel.x), u32(pixel.y)))
                 let random = cortao_hash2(vec2u(pixel_seed + (seed & 65535u), pixel_seed + (seed >> 16u)))
-                let rotation = f32(random.x) * (6.283185307179586 / 4294967295.0)
-                let dither = f32(random.y) * (1.0 / 4294967295.0)
-                let tangent_rotation = f32(random.x ^ random.y ^ seed) * (6.283185307179586 / 4294967295.0)
+                var rotation = f32(random.x) * (6.283185307179586 / 4294967295.0)
+                var dither = f32(random.y) * (1.0 / 4294967295.0)
+                var tangent_rotation = f32(random.x ^ random.y ^ seed) * (6.283185307179586 / 4294967295.0)
+                var mirrored = (random.x & 1u) == 0u
+                if self.u_seed.z > 0.5 {
+                    let k = cortao_tile(pixel)
+                    rotation = cortao_step(k, 1.0) * 6.283185307179586
+                    dither = cortao_step(k, 7.0)
+                    tangent_rotation = cortao_step(k, 6.0) * 6.283185307179586
+                    mirrored = (u32(k) & 1u) == 0u
+                }
                 let sample_rotation = vec2(sin(rotation), cos(rotation))
                 var radius = self.u_geometry.w
                 var view_direction = vec3(0.0, 0.0, 1.0)
@@ -496,7 +521,7 @@ script_mod! {
                     var right = cortao_tangent(view_direction)
                     let up = cortao_bitangent(view_direction)
                     // Cancel errors by switching the spiral's handedness.
-                    if (random.x & 1u) == 0u { right = -right }
+                    if mirrored { right = -right }
                     // GLSL columns: rotation (sx,-sy,0),(sy,sx,0),(0,0,1),
                     // circle (right,up,position), then the skew-aware projection.
                     m0 = cortao_project(right * scaled.x - up * scaled.y, self.u_projection, self.u_geometry.y)
@@ -626,6 +651,165 @@ script_mod! {
                     }
                 }
                 self.fb0 = vec4(sum / weight_sum, 0.0, 0.0, 1.0)
+            }
+        }
+    }
+
+    // The still pattern's wide filter (CortaoConfig::still): five by five taps, five across
+    // and then five down, farther apart the farther the disc reaches on the image, but never
+    // five pixels: on one plane they are the pattern's 25 steps, each once, wherever the pixel
+    // lies, and nothing of the pattern is left. What few rays meet (a leg on open ground)
+    // comes out in lumps as wide as the rays lie apart; the taps' width evens those out too.
+    mod.draw.DrawCortaoWide = mod.std.set_type_default() do #(DrawCortaoWide::script_shader(vm)){
+        ..mod.draw.DrawQuad
+        color_format: @Ru8
+        atlas_tex: texture_2d(float)
+        ao_tex: texture_2d(float)
+        u_size: uniform(vec4(1.0, 1.0, 1.0, 1.0))
+        u_depth_code: uniform(vec4(1.0, 0.0, 1.0, 1.0))
+        // Depth sensitivity, the disc's radius in pixels at depth one and at most, orthographic.
+        u_wide: uniform(vec4(512.0, 1.0, 1.0, 0.0))
+        // Across (1, 0) or down (0, 1).
+        u_axis: uniform(vec2(1.0, 0.0))
+        frag: fragment_position()
+        depth_clip: 0.0
+
+        vertex: mod.draw.DrawCortaoFilter.vertex
+
+        // What is even along a plane on the image: one over the depth, or the depth itself.
+        // 0 where nothing is.
+        along: fn(q: vec2f) -> float {
+            if min(q.x, q.y) < 0.0 || q.x > self.u_size.x || q.y > self.u_size.y { return 0.0 }
+            let packed = asuint(self.atlas_tex.sample_nearest(q / vec2(self.u_size.x, self.u_size.w)).x)
+            if packed == 0u { return 0.0 }
+            let depth = cortao_depth_unpack(packed, self.u_depth_code)
+            if self.u_wide.w > 0.5 { return depth }
+            return 1.0 / depth
+        }
+
+        fragment: fn() {
+            self.fb0 = vec4(1.0, 0.0, 0.0, 1.0)
+            let p = floor(self.frag.xy) + vec2(0.5, 0.5)
+            let own = self.along(p)
+            if own != 0.0 {
+                var reach = self.u_wide.y
+                if self.u_wide.w < 0.5 { reach = reach * own }
+                var apart = clamp(floor(min(reach, self.u_wide.z) / 30.0 + 0.5), 1.0, 8.0)
+                if apart == 5.0 { apart = 4.0 }
+                // The plane's step to the next pixel, by the side that parts less (the other
+                // lies over an edge).
+                let after = self.along(p + self.u_axis)
+                let before = self.along(p - self.u_axis)
+                var slope = 0.0
+                if before != 0.0 { slope = own - before }
+                if after != 0.0 && (before == 0.0 || abs(after - own) < abs(slope)) { slope = after - own }
+                var sum = self.ao_tex.sample_nearest(p / self.u_size.xy).x
+                var weight = 1.0
+                for i in 0..4 {
+                    var o = apart
+                    if i >= 2u { o = 2.0 * apart }
+                    if (i & 1u) == 1u { o = -o }
+                    var left = 1.0
+                    let q = p + self.u_axis * o
+                    let tap = self.along(q)
+                    if tap != 0.0 {
+                        let k = exp2(-self.u_wide.x * abs((own + slope * o) / tap - 1.0))
+                        sum = sum + k * self.ao_tex.sample_nearest(q / self.u_size.xy).x
+                        weight = weight + k
+                        left = 1.0 - k
+                    }
+                    // Where it lies on something else, the near pixel with the same step of the
+                    // pattern stands in: narrow faces meet every step too.
+                    if left > 0.02 && apart > 1.0 {
+                        let n = o - 5.0 * floor(o / 5.0 + 0.5)
+                        let r = p + self.u_axis * n
+                        let twin = self.along(r)
+                        if twin != 0.0 {
+                            let k = left * exp2(-self.u_wide.x * abs((own + slope * n) / twin - 1.0))
+                            sum = sum + k * self.ao_tex.sample_nearest(r / self.u_size.xy).x
+                            weight = weight + k
+                        }
+                    }
+                }
+                self.fb0 = vec4(sum / weight, 0.0, 0.0, 1.0)
+            }
+        }
+    }
+
+    // The still pattern's last filter: what the wide one could not reach, beside edges and on
+    // narrow faces, three by three, in pairs across the pixel: on a plane the pair's middle
+    // is the pixel's own at any slant, so a pair over an edge is known by it and left out.
+    mod.draw.DrawCortaoSmooth = mod.std.set_type_default() do #(DrawCortaoSmooth::script_shader(vm)){
+        ..mod.draw.DrawQuad
+        color_format: @Ru8
+        atlas_tex: texture_2d(float)
+        ao_tex: texture_2d(float)
+        u_size: uniform(vec4(1.0, 1.0, 1.0, 1.0))
+        u_depth_code: uniform(vec4(1.0, 0.0, 1.0, 1.0))
+        // Depth sensitivity, the share a face of a few pixels keeps, orthographic.
+        u_smooth: uniform(vec4(512.0, 1.0, 0.0, 0.0))
+        frag: fragment_position()
+        depth_clip: 0.0
+
+        vertex: mod.draw.DrawCortaoFilter.vertex
+
+        // What is even along a plane on the screen: one over the depth, or the depth itself.
+        along: fn(packed: u32) -> float {
+            let depth = cortao_depth_unpack(packed, self.u_depth_code)
+            if self.u_smooth.z > 0.5 { return depth }
+            return 1.0 / depth
+        }
+
+        fragment: fn() {
+            self.fb0 = vec4(1.0, 0.0, 0.0, 1.0)
+            let p = floor(self.frag.xy) + vec2(0.5, 0.5)
+            let size = self.u_size.xy
+            let atlas_size = vec2(size.x, self.u_size.w)
+            let packed = asuint(self.atlas_tex.sample_nearest(p / atlas_size).x)
+            if packed != 0u {
+                let own = self.along(packed)
+                // The pairs that lie along the pixel's own plane, and whatever lies about as
+                // deep: a groove or a leaf of a few pixels has no such pair.
+                var sum = self.ao_tex.sample_nearest(p / size).x
+                var weight = 1.0
+                var near = sum
+                var count = 1.0
+                var beside = 0.0
+                for i in 0..4 {
+                    var o = vec2(1.0, 0.0)
+                    if i == 1u { o = vec2(0.0, 1.0) }
+                    if i == 2u { o = vec2(1.0, 1.0) }
+                    if i == 3u { o = vec2(1.0, -1.0) }
+                    let a = p + o
+                    let b = p - o
+                    if min(a.x, b.x) > 0.0 && min(a.y, b.y) > 0.0 && max(a.x, b.x) < size.x && max(a.y, b.y) < size.y {
+                        let pa = asuint(self.atlas_tex.sample_nearest(a / atlas_size).x)
+                        let pb = asuint(self.atlas_tex.sample_nearest(b / atlas_size).x)
+                        if pa != 0u && pb != 0u {
+                            let da = self.along(pa) / own
+                            let db = self.along(pb) / own
+                            let va = self.ao_tex.sample_nearest(a / size).x
+                            let vb = self.ao_tex.sample_nearest(b / size).x
+                            let k = exp2(-self.u_smooth.x * abs(0.5 * (da + db) - 1.0))
+                            sum = sum + k * (va + vb)
+                            weight = weight + 2.0 * k
+                            let ka = exp2(-self.u_smooth.x * 0.0625 * abs(da - 1.0))
+                            let kb = exp2(-self.u_smooth.x * 0.0625 * abs(db - 1.0))
+                            near = near + ka * va + kb * vb
+                            count = count + ka + kb
+                            beside = max(beside, min(va, vb))
+                        }
+                    }
+                    let c = clamp(p + 2.0 * o, vec2(0.5, 0.5), size - vec2(0.5, 0.5))
+                    let d = clamp(p - 2.0 * o, vec2(0.5, 0.5), size - vec2(0.5, 0.5))
+                    beside = max(beside, min(self.ao_tex.sample_nearest(c / size).x, self.ao_tex.sample_nearest(d / size).x))
+                }
+                let flat = smoothstep(1.5, 5.0, weight)
+                // A stalk, the ground between blades: nothing beside it to smooth it with.
+                let kept = mix(self.u_smooth.y, 1.0, max(flat, smoothstep(3.0, 7.0, count)))
+                // Shade narrower than that is lifted to what lies on both sides of it.
+                let own_ao = mix(max(near / count, beside - 0.06), sum / weight, flat)
+                self.fb0 = vec4(1.0 - (1.0 - own_ao) * kept, 0.0, 0.0, 1.0)
             }
         }
     }
@@ -821,6 +1005,20 @@ pub struct DrawCortaoMain {
 #[derive(Script, ScriptHook)]
 #[repr(C)]
 pub struct DrawCortaoFilter {
+    #[deref]
+    pub draw_super: DrawQuad,
+}
+
+#[derive(Script, ScriptHook)]
+#[repr(C)]
+pub struct DrawCortaoWide {
+    #[deref]
+    pub draw_super: DrawQuad,
+}
+
+#[derive(Script, ScriptHook)]
+#[repr(C)]
+pub struct DrawCortaoSmooth {
     #[deref]
     pub draw_super: DrawQuad,
 }

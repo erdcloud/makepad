@@ -34,13 +34,17 @@
 //   reprojected by the previous depth's camera; hosts opt in per frame.
 // - An optional half-resolution chain with a full-resolution depth-aware
 //   upsample, preserving the host's prepass surface hook and output size.
+// - A wide and a small filter for hosts without history (CortaoConfig::still), in
+//   the resolve's place.
 
 //! A self-contained CORTAO chain: packed depth and normals → visibility → filter
-//! → (with history) the temporal resolve → (at half resolution) the upsample.
+//! → (with history) the temporal resolve, or (still) a wide and a small filter
+//! → (at half resolution) the upsample.
 
 use super::params::*;
 use super::shaders::{
-    DrawCortaoFilter, DrawCortaoMain, DrawCortaoPrepass, DrawCortaoResolve, DrawCortaoUpsample,
+    DrawCortaoFilter, DrawCortaoMain, DrawCortaoPrepass, DrawCortaoResolve, DrawCortaoSmooth,
+    DrawCortaoUpsample, DrawCortaoWide,
 };
 use super::tables::{occluder_table_halves, occluder_table_rf32};
 use makepad_draw::*;
@@ -267,6 +271,8 @@ struct CortaoTargets {
     upsampled: Option<Texture>,
     /// The resolve's two RGBA16F targets, made on the first frame with history.
     history: Option<[Texture; 2]>,
+    /// The wide filter's two R8 targets and the small one's ([`CortaoConfig::still`]).
+    smoothed: Option<[Texture; 3]>,
 }
 
 impl CortaoTargets {
@@ -293,6 +299,7 @@ impl CortaoTargets {
             half,
             atlas,
             history: None,
+            smoothed: None,
             upsampled: half.then(|| {
                 let [upsampled] = UPSAMPLE_COLORS.formats(TextureSize::Fixed {
                     width: full_size[0] as usize,
@@ -321,6 +328,12 @@ pub struct CortaoPass {
     draw_main: Option<Box<DrawCortaoMain>>,
     draw_filter: Option<Box<DrawCortaoFilter>>,
     draw_resolve: Option<Box<DrawCortaoResolve>>,
+    draw_wide: Option<[Box<DrawCortaoWide>; 2]>,
+    draw_smooth: Option<Box<DrawCortaoSmooth>>,
+    /// The wide filter's stages ([`CortaoConfig::still`]), across and down, before stage 3.
+    wide: Vec<CortaoStage>,
+    wide_gpu_ms: [f64; 2],
+    wide_gpu_min_ms: [f64; 2],
     draw_upsample: Option<Box<DrawCortaoUpsample>>,
     upsample_source: Option<(DrawShaderId, u64)>,
     /// The half-size upsample cannot run here: the host prepass binds so many
@@ -349,7 +362,7 @@ pub struct CortaoPass {
 impl CortaoPass {
     pub(crate) fn set_scene_time(&mut self, cx: &mut Cx, time: Option<f32>) {
         self.scene_time = time;
-        for stage in &self.stages { stage.pass.set_own_time(cx, time); }
+        for stage in self.stages.iter().chain(&self.wide) { stage.pass.set_own_time(cx, time); }
     }
 
     /// Prepare draw structs and ask whether their GPU pipelines can draw.
@@ -421,6 +434,38 @@ impl CortaoPass {
                 list: DrawList::new(cx),
             });
         }
+    }
+
+    /// The still pattern's own stages and pipelines, asked for only by a host that wants it.
+    fn prepare_smooth(&mut self, cx: &mut Cx) -> bool {
+        while self.wide.len() < 2 {
+            let name = ["ssao across", "ssao down"][self.wide.len()];
+            let pass = crate::renderer::new_scene_pass(cx, name, self.scene_time);
+            pass.set_gpu_timing_enabled(cx, true);
+            self.wide.push(CortaoStage { pass, list: DrawList::new(cx) });
+        }
+        if self.draw_wide.is_none() {
+            self.draw_wide = cx.try_with_vm(|vm| {
+                [(); 2].map(|_| Box::new(DrawCortaoWide::script_new_with_default(vm)))
+            });
+        }
+        if self.draw_smooth.is_none() {
+            self.draw_smooth =
+                cx.try_with_vm(|vm| Box::new(DrawCortaoSmooth::script_new_with_default(vm)));
+        }
+        let ids = [
+            self.draw_wide.as_ref().and_then(|d| d[0].draw_vars.draw_shader_id),
+            self.draw_smooth.as_ref().and_then(|d| d.draw_vars.draw_shader_id),
+        ];
+        let ready = ids.iter().fold(true, |ready, id| {
+            id.is_some_and(|id| cx.draw_shader_ready_for(id, &FILTER_COLORS.layout())) && ready
+        });
+        let failed = !ready && ids.iter().any(|id| id.is_some_and(|id| cx.draw_shader_failed(id)));
+        if failed && !self.pipelines_failed {
+            log!("CORTAO: a pipeline of the AO chain failed to build: screen AO is off");
+        }
+        self.pipelines_failed = failed;
+        ready
     }
 
     /// Derive the upsample only for Half, from the actual host shader's heap.
@@ -527,12 +572,12 @@ impl CortaoPass {
 
     /// Sum of the latest per-stage GPU times, ms.
     pub fn gpu_ms(&self) -> f64 {
-        self.stage_gpu_ms.iter().sum()
+        self.stage_gpu_ms.iter().chain(&self.wide_gpu_ms).sum()
     }
 
     /// Sum of the minimum per-stage GPU times, ms (the uncontended floor).
     pub fn gpu_min_ms(&self) -> f64 {
-        self.stage_gpu_min_ms.iter().sum()
+        self.stage_gpu_min_ms.iter().chain(&self.wide_gpu_min_ms).sum()
     }
 
     /// Child passes of `parent`: prepass → main → filter → optional resolve/upsample.
@@ -609,6 +654,12 @@ impl CortaoPass {
             self.pipelines_pending = !self.pipelines_failed;
             return None;
         }
+        let smooth = input.config.still && !input.history;
+        if smooth && !self.prepare_smooth(cx.cx) {
+            self.ready = false;
+            self.pipelines_pending = !self.pipelines_failed;
+            return None;
+        }
         if half {
             self.ensure_stages(cx.cx, 5);
             self.ready = self.prepare_upsample(cx.cx);
@@ -663,7 +714,21 @@ impl CortaoPass {
                 Texture::new_with_format(cx.cx, history),
             ]);
         }
-        if !input.history {
+        if !smooth {
+            targets.smoothed = None;
+            for stage in self.wide.drain(..) {
+                stage.pass.withdraw(cx.cx);
+            }
+            self.wide_gpu_ms = [0.0; 2];
+            self.wide_gpu_min_ms = [0.0; 2];
+        } else if targets.smoothed.is_none() {
+            let [smoothed] = FILTER_COLORS.formats(TextureSize::Fixed {
+                width: width as usize,
+                height: height as usize,
+            });
+            targets.smoothed = Some([(); 3].map(|_| Texture::new_with_format(cx.cx, smoothed.clone())));
+        }
+        if !input.history && !smooth {
             self.stages[3].pass.withdraw(cx.cx);
         }
         let after_resolve = if half {
@@ -671,7 +736,9 @@ impl CortaoPass {
         } else {
             parent
         };
-        let after_filter = if input.history {
+        let after_filter = if smooth {
+            self.wide[0].pass.draw_pass_id()
+        } else if input.history {
             self.stages[3].pass.draw_pass_id()
         } else {
             after_resolve
@@ -698,7 +765,7 @@ impl CortaoPass {
         let seed = [
             (main.random_seed & 65535) as f32,
             (main.random_seed >> 16) as f32,
-            0.0,
+            if smooth { 1.0 } else { 0.0 },
             0.0,
         ];
         let mode = [if input.camera.ortho { 1.0 } else { 0.0 }];
@@ -843,6 +910,62 @@ impl CortaoPass {
         } else {
             self.history_last = None;
         }
+        if smooth {
+            let [across, widened, smoothed] = targets.smoothed.as_ref()?;
+            let last = self.stages[3].pass.draw_pass_id();
+            let down = self.wide[1].pass.draw_pass_id();
+            for (i, draw_wide) in self.draw_wide.as_mut()?.iter_mut().enumerate() {
+                let (from, to, parent) = [(&targets.output, across, down), (across, widened, last)][i];
+                let dv = &mut draw_wide.draw_super.draw_vars;
+                dv.set_texture(0, &targets.packed);
+                dv.set_texture(1, from);
+                dv.set_uniform(cx.cx, live_id!(u_depth_code), &input.camera.depth_code);
+                dv.set_uniform(cx.cx, live_id!(u_size), &dims);
+                dv.set_uniform(cx.cx, live_id!(u_axis), &[[1.0, 0.0], [0.0, 1.0]][i]);
+                dv.set_uniform(
+                    cx.cx,
+                    live_id!(u_wide),
+                    &[
+                        filter.depth_sensitivity,
+                        input.config.radius * input.camera.py.abs() * 0.5 * dims[1],
+                        input.config.max_screen_radius * dims[1],
+                        mode[0],
+                    ],
+                );
+                run_stage(
+                    cx,
+                    &mut self.wide,
+                    i,
+                    parent,
+                    dpi,
+                    size,
+                    &[to],
+                    &mut |cx, rect| draw_wide.draw_abs(cx, rect),
+                );
+            }
+            let draw_smooth = self.draw_smooth.as_mut()?;
+            let dv = &mut draw_smooth.draw_super.draw_vars;
+            dv.set_texture(0, &targets.packed);
+            dv.set_texture(1, widened);
+            dv.set_uniform(cx.cx, live_id!(u_depth_code), &input.camera.depth_code);
+            dv.set_uniform(cx.cx, live_id!(u_size), &dims);
+            dv.set_uniform(
+                cx.cx,
+                live_id!(u_smooth),
+                &[filter.depth_sensitivity, input.config.thin_share, mode[0], 0.0],
+            );
+            run_stage(
+                cx,
+                &mut self.stages,
+                3,
+                after_resolve,
+                dpi,
+                size,
+                &[smoothed],
+                &mut |cx, rect| draw_smooth.draw_abs(cx, rect),
+            );
+            output = smoothed.clone();
+        }
 
         if half {
             let draw_upsample = self.draw_upsample.as_mut()?;
@@ -872,9 +995,18 @@ impl CortaoPass {
             output = upsampled.clone();
         }
 
+        for (i, stage) in self.wide.iter().enumerate() {
+            for ms in stage.pass.gpu_times_ms(cx.cx) {
+                self.wide_gpu_ms[i] = ms;
+                let min = &mut self.wide_gpu_min_ms[i];
+                if *min <= 0.0 || ms < *min {
+                    *min = ms;
+                }
+            }
+        }
         for (i, stage) in self.stages.iter().enumerate() {
             for ms in stage.pass.gpu_times_ms(cx.cx) {
-                if i == 3 && !input.history {
+                if i == 3 && !input.history && !smooth {
                     continue;
                 }
                 self.stage_gpu_ms[i] = ms;
@@ -884,7 +1016,7 @@ impl CortaoPass {
                 }
                 self.gpu_samples = self.gpu_samples.saturating_add(1);
             }
-            if i == 3 && !input.history {
+            if i == 3 && !input.history && !smooth {
                 self.stage_gpu_ms[i] = 0.0;
                 self.stage_gpu_min_ms[i] = 0.0;
             }
@@ -929,6 +1061,7 @@ fn valid_parameters(camera: &CortaoCamera, config: &CortaoConfig) -> bool {
             config.backface_boost,
             config.filter_depth_sensitivity,
             config.filter_normal_sensitivity,
+            config.thin_share,
         ]
         .iter()
         .all(|v| v.is_finite())
@@ -939,6 +1072,7 @@ fn valid_parameters(camera: &CortaoCamera, config: &CortaoConfig) -> bool {
         && (0.0..=1.0).contains(&config.backface_boost)
         && config.filter_depth_sensitivity >= 0.0
         && config.filter_normal_sensitivity >= 0.0
+        && (0.0..=1.0).contains(&config.thin_share)
 }
 
 /// The host updates only its prepass. Mirror those values by name because the
@@ -1046,6 +1180,48 @@ fn run_stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The still pattern (`cortao_tile`, `cortao_step`) and its wide filter: at any of the
+    /// filter's widths its five by five taps meet the 25 steps, each once, wherever they
+    /// stand; what stands in for a tap over an edge has its step; and what the steps turn
+    /// does not go together.
+    #[test]
+    fn the_wide_filter_meets_every_step_of_the_still_pattern_once() {
+        let source = include_str!("shaders.rs");
+        for line in [
+            "return 5.0 * modf(x + 2.0 * y, 5.0) + modf(2.0 * x + y, 5.0)",
+            "return fract((k * m + 0.5) / 25.0)",
+            "clamp(floor(min(reach, self.u_wide.z) / 30.0 + 0.5), 1.0, 8.0)",
+            "if apart == 5.0 { apart = 4.0 }",
+            "let n = o - 5.0 * floor(o / 5.0 + 0.5)",
+            "cortao_step(k, 1.0)",
+            "cortao_step(k, 7.0)",
+            "cortao_step(k, 6.0)",
+        ] {
+            assert!(source.contains(line), "{line}");
+        }
+        let tile = |x: i32, y: i32| 5 * ((x + 2 * y) % 5) + (2 * x + y) % 5;
+        for apart in [1, 2, 3, 4, 6, 7, 8] {
+            for (x, y) in [(0, 0), (3, 1), (17, 44)] {
+                let mut met: Vec<i32> = (0..25)
+                    .map(|i| tile(x + apart * (i % 5), y + apart * (i / 5)))
+                    .collect();
+                met.sort();
+                assert_eq!(met, (0..25).collect::<Vec<_>>(), "{apart} apart from {x}, {y}");
+            }
+        }
+        for o in -16..=16 {
+            let n = o - 5 * (o as f32 / 5.0 + 0.5).floor() as i32;
+            assert!(n.abs() <= 2);
+            assert_eq!(tile(20 + n, 33), tile(20 + o, 33));
+            assert_eq!(tile(20, 33 + n), tile(20, 33 + o));
+        }
+        for (a, b) in [(1, 7), (1, 6), (7, 6)] {
+            let off = |k: i32, m: i32| (k * m % 25).min(25 - k * m % 25);
+            let near = (1..25).map(|k| off(k, a).pow(2) + off(k, b).pow(2)).min();
+            assert!(near >= Some(10), "steps of {a} and {b}: {near:?}");
+        }
+    }
 
     #[test]
     fn spiral_taps_cover_the_disc_and_keep_the_first_mip_finite() {
